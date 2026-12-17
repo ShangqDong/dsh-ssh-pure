@@ -2,6 +2,19 @@
 
 **在 DeepSeek Harness（DSH）里按会话选择 SSH 执行端点。**
 
+## 修改过程
+
+本节按时间倒序记录每次已经落地的修改。后续每次修改都在最上方追加一条，写清改了什么、为什么改、涉及哪些文件、验证了什么，并同步版本号和 [CHANGELOG](CHANGELOG.md)；未验证的内容不要写成已验证。
+
+| 版本与日期 | 相对上一版的修改核心 |
+|---|---|
+| **2.4.0** · 2026-12-17 | **远程 bash，以及 README 与仓库布局整理**：DSH 的 `pwsh` 仍是本地专用工具。`ssh_pure` 在没有同名工具时动态加载当前 DSH 自带的官方 `@deepseek-ai/dsh-tool-bash`；其 `bash` 定义标记 `host: 'bound'`，由官方执行宿主在所选端点运行，并用 `tools.guard` 拒绝本地会话调用 `bash`（本地继续使用 `pwsh`），卸载时清理。`GET /ssh-pure/status` 新增 `remoteBash`。用真实 DSH 远程会话验证了远端 bash、cwd 与远端 `workspace-write` 沙箱，本地 bash 调用被拒绝。同步修改 `index.js`、`package.json`、`README.md`、`CHANGELOG.md`；把「修改过程」移到 README 开头，将维护者发布指引移出插件仓库，并清理工作根的重复副本。 |
+| **2.3.1** · 2026-12-17（在已上传 GitHub 的 2.3.0 之后） | **远程会话的上下文管理**：`billion-context` 的六个上下文工具缺少 DSH 宿主声明，远程会话调用 `compress` 等会被 `HOST_UNSUPPORTED` 拒绝并反复重试。`index.js` 通过 `tools/change` 为带 `billion-context` 代理标记的定义（包括 DSH 的 `origin` 包装链）补上内存态 `host: 'independent'`，卸载时恢复；`GET /ssh-pure/status` 新增 `contextTools.independent` / `contextTools.missing`。同步修改 `package.json`、`README.md`、`CHANGELOG.md`。验证：语法检查和 VM mock 通过；真实 DSH 远程会话中调用 `compress` 成功压缩历史，随后切回本地。 |
+| **2.3.0** · 2026-12-17（首次上传 GitHub） | **首次公开版本**：重写公开 README、补充 Vibe Coding 与 MIT 声明、新增 CHANGELOG 和发布指引；清理个人默认配置、旧插件私有元数据回退逻辑和第三方命名引用。公开包汇总了 2.0–2.2 的能力，新安装默认 `servers: []`。 |
+| **2.2.0** | **项目级远程路径**：新增每个会话独立的远程工作目录记忆，支持在会话标题旁查看并「修改路径」；同一服务器切换端点时保留当前 cwd，切回本地后再选该服务器会恢复该会话最近使用的远程目录。没有合法记录时回退到服务器默认目录，再回退到远端 home。 |
+| **2.1.0** | **客户端加载与 SSH 标识**：修复 Web 客户端工厂缺少 `require` 形参导致的 `require is not defined`，恢复设置和标题控件；侧栏中包含 `ssh_pure` 远程会话的工作区分组增加带 SSH 字样的文件夹图标（纯展示）。 |
+| **2.0.0** | **按会话显式 SSH 重写**：修复初版会接管全部会话的问题；新增设置页、按会话在标题旁选择服务器端点并显示地址/路径、多地址同会话切换、端点独立心跳，以及只中断并阻止绑定到故障端点会话的宿主守卫。加入官方 `dsh-exec-host-ssh` provider 和 V8 序列化头兼容层；不再自动把本地或其他健康会话路由到远程。 |
+
 `ssh_pure` 是一个 DSH 0.3.x 社区插件。会话默认在本地运行；只有你在会话标题旁明确选择的会话，才交给对应的 SSH 端点执行。一个服务器可以配置多个可连接地址，切换地址时仍是同一个会话；某个地址断开时，只中断并阻止绑定到它的会话，不影响本地或其他健康端点上的会话。
 
 > [!IMPORTANT]
@@ -21,6 +34,7 @@
 | 设置页面 | DSH 设置 → **SSH Pure**。可编辑服务器、端点、默认目录、主机公钥指纹、远端 Node 路径和心跳/超时参数；保存后插件自动重载。 |
 | 端点级心跳与故障隔离 | 每个端点独立探测。心跳失败达到阈值后，只取消绑定到该端点的 agent、清空其 inbox，并在宿主端拒绝它的新消息；界面同时显示该会话的阻塞原因。本地和其他宿主/端点不受影响。 |
 | 远程会话的上下文管理 | 为 `billion-context` 的六个上下文工具补齐宿主无关声明，使远程会话里也能调用 `compress` 等上下文工具。它们用当前会话 id 访问本机代理，不是在本地执行远程项目的工具。 |
+| 远程 bash | 没有同名工具时动态加载当前 DSH 自带的官方 `dsh-tool-bash`。`bash` 声明 `host: 'bound'`，经所选 SSH 端点的官方执行宿主运行；本地会话调用它会被明确拒绝，请继续用本地 `pwsh`。 |
 | 清晰的恢复路径 | 端点断线期间，把该死会话的下拉框切回「本地」或另一个已连接的端点即可继续；端点重新连上后，保留原绑定的会话也自动恢复可用。插件不会自动重选路由。 |
 | SSH 工作区标识 | 侧栏中，包含 `ssh_pure` 远程会话的工作区分组会显示带 `SSH` 字样的文件夹图标。它是纯展示增强，不参与路由。 |
 
@@ -67,6 +81,9 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 4. 打开或新建一个会话，它默认仍在本地执行。在会话标题旁的下拉框选择刚配置的端点。若端点尚未连接则不能选；连接成功后选择即可，**会话 id 不变**。
 5. 标题旁会显示当前端点与远程工作目录。点击 **修改路径** 可填一个存在的绝对目录，例如 `/home/alice/project/foo`。保存只改变这个会话的远程项目目录。
 6. 同一服务器的多个地址直接在下拉框间切换即可，当前项目目录会保留。切回本地时会话仍用原来的本地工作区；再次选该服务器时，会恢复该会话上次使用的项目目录（如果找不到可用目录，再尝试服务器默认目录）。推断出的目录失效时会退回默认目录，之后可手动修改。
+7. 会话在远端时用 `bash` 执行 Linux 命令。该工具由插件加载的官方 `dsh-tool-bash` 提供，实际在所选 SSH 端点执行。`pwsh` 仍只用于本地；`ssh_pure` 不会把本地 `pwsh` 调用转发到远端。
+
+如果启动时已有同名 `bash` 工具，或缺少它所需的 DSH 服务，插件不会覆盖现有工具，而会把 `remoteBash.state` 显示为 `unavailable`；端点和路由继续工作。
 
 ## 配置参考
 
@@ -150,7 +167,7 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 
 | 路由 | 用途 |
 |---|---|
-| `GET /ssh-pure/status` | 返回 `ok`、`plugin`、`version`、`config`、`configError`、`endpoints`、`sessions`、`blockedSteps`、`contextTools`（六个上下文工具的宿主兼容状态）。`endpoints` 含 `handle`、`phase`（`connecting` / `connected` / `disconnected`）、`address`、`lastAttemptAt`、`lastProbeAt`、`lastOkAt`、`lastError`、`remoteHome`、`consecutiveFailures` 等。`sessions` 只列出选择 `ssh-pure:...`（或旧内部 handle）的已存在会话：`handle`、`cwd`、`blocked`、`reason`、`phase`、`address` 等。 |
+| `GET /ssh-pure/status` | 返回 `ok`、`plugin`、`version`、`config`、`configError`、`endpoints`、`sessions`、`blockedSteps`、`contextTools`（六个上下文工具的宿主兼容状态）、`remoteBash`（官方 bash 工具的注册与错误状态）。`endpoints` 含 `handle`、`phase`（`connecting` / `connected` / `disconnected`）、`address`、`lastAttemptAt`、`lastProbeAt`、`lastOkAt`、`lastError`、`remoteHome`、`consecutiveFailures` 等。`sessions` 只列出选择 `ssh-pure:...`（或旧内部 handle）的已存在会话：`handle`、`cwd`、`blocked`、`reason`、`phase`、`address` 等。 |
 | `POST /ssh-pure/config` | 请求体 `{ "config": { ... } }`（也接受直接配置对象）。经 `configEditor.edit` 规范化并保存到当前 profile，成功后重载插件；错误以 JSON 返回。 |
 | `POST /ssh-pure/select` | 请求体 `{ "sessionId": "...", "endpoint": "<handle>" | null, "cwd": "/abs/path" }`。`endpoint: null` 切回本地；远程 handle 必须存在且 `connected`。返回实际 `selection` 及 `cwdSource`（`requested`、`current`、`remembered`、`default` 或 `default-fallback`）。 |
 
@@ -160,9 +177,17 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 
 ### DSH 运行时兼容边界
 
-`ssh_pure` 只使用 DSH 0.3.x 的宿主服务与客户端服务（`execHosts`、`toolExecHosts`、`agents`、`sessions`、`tools`、`configEditor`，以及 client 的 slot/projection/locale/conversation block API）。它**不修改 DSH 安装文件**，也不内置或拷贝 DSH 的官方源代码。其自身主机端和 Web 客户端代码都在本仓库中。DSH 的这些内部 API 不是稳定的跨版本公开契约；`package.json` 将 `engines.dsh` 限定在 `>=0.3.0-rc.3 <0.4.0`，但同一小版本序列内升级后仍建议先回归验证。
+`ssh_pure` 只使用 DSH 0.3.x 的宿主服务与客户端服务（`execHosts`、`toolExecHosts`、`agents`、`sessions`、`tools`、`configEditor`，以及 client 的 slot/projection/locale/conversation block API）。它还在运行时加载当前 DSH 安装自带的官方 `@deepseek-ai/dsh-exec-host-ssh` 与 `@deepseek-ai/dsh-tool-bash`。它**不修改 DSH 安装文件**，也不内置或拷贝 DSH 的官方源代码。其自身主机端和 Web 客户端代码都在本仓库中。DSH 的这些内部 API 不是稳定的跨版本公开契约；`package.json` 将 `engines.dsh` 限定在 `>=0.3.0-rc.3 <0.4.0`，但同一小版本序列内升级后仍建议先回归验证。
 
 `cordis.patch.yml` 只插入三个条目：`@deepseek-ai/dsh-exec-host`（`connectTimeoutMs: 85000`）、`@deepseek-ai/dsh-tool-exec-host`（`style: switch`、`allowHostSwitch: false`，模型没有换宿主工具）和 `ssh_pure`。SSH 协议本身由 DSH 自带的官方 `dsh-exec-host-ssh` 提供；插件在运行时按配置为每个端点加载一个官方 provider 实例。SSH 登录、远端执行、远端文件访问都不由 `ssh_pure` 重新实现。它也不负责管理你的 SSH 服务器、密钥或 known_hosts。
+
+### 远程 bash 与本地 pwsh
+
+DSH 的 `pwsh` 是本地专用工具；在 SSH 会话里直接调用时会被 DSH 以「只在本地运行」拒绝。`ssh_pure` 不修改这个定义，也不把 PowerShell 命令转发到 Linux 远端。
+
+在没有同名 `bash` 工具、且 `shell`、`systemPrompt`、`shellEnv`、`workingDirectory` 服务存在时，`ssh_pure` 会在启动后动态加载当前 DSH 安装自带的官方 `@deepseek-ai/dsh-tool-bash`。它的工具声明为 `host: 'bound'`，因此绑定 SSH 的会话里 `bash` 由官方执行宿主在所选端点执行；命令、cwd、超时与沙箱策略走 DSH 原生链路，不是伪装成 `pwsh`，也不存在本地回退。`ssh_pure` 另外用自己的 `tools.guard` 拒绝未绑定宿主的本地 `bash` 调用，本地会话继续使用 `pwsh`；插件卸载时会解除 guard 并释放自己加载的子插件。
+
+`GET /ssh-pure/status` 的 `remoteBash` 为 `{ "registered": true, "state": "ready", "error": null }` 表示加载成功。若已有同名工具、缺少所需服务或加载失败，则 `state` 为 `unavailable`（`error` 给出原因）：不覆盖现有工具，也不阻断端点路由。在已测试的 Windows DSH Desktop 0.3.0-rc.3 + Linux 端点真实会话中，远端 `bash` 在所选目录执行并返回远端 Linux 信息，远端 `workspace-write` 沙箱为 `remote: true`、`enforcement: full`；本地 `bash` 调用被拒绝。官方工具属于当前 DSH 安装，升级后若无法加载请先看 `remoteBash.error`。
 
 ### billion-context 上下文工具兼容
 
@@ -185,19 +210,18 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 - 目前没有自动化端到端测试套件，只有语法检查、VM 逻辑冒烟与真实环境手工验证；欢迎提交可复现的问题和测试。
 - 侧栏 SSH 文件夹图标依赖当前 DSH Web 侧的列表 DOM 结构；DSH 改版后最坏情况只是图标不显示，不影响会话绑定、路径、选择器或宿主守卫。
 - 端点故障时不会自动切到另一个地址或本地；这是为了避免在无感知的情况下改变执行位置和数据边界。
-- 未声明宿主路由的本地专用工具仍由 DSH 拒绝在远程会话调用；`ssh_pure` 只为上述六个 `billion-context` 上下文工具补声明，不绕过 DSH 的路由判断。工具/模型预设是否可远程执行仍取决于它们自己的声明。
+- 未声明宿主路由的本地专用工具仍由 DSH 拒绝在远程会话调用（例如 `pwsh`）。`ssh_pure` 只为上述六个 `billion-context` 上下文工具补宿主声明，并以官方 `dsh-tool-bash` 提供真正可路由的 `bash`；不会把其他工具伪造成可远程执行，也不绕过 DSH 的路由判断。工具/模型预设是否可远程执行仍取决于它们自己的声明。
 
 ## 文件
 
 | 路径 | 作用 |
 |---|---|
-| `index.js` | DSH 宿主插件：配置规范化、每端点官方 provider 与 watchdog、按会话守卫、V8 wire 兼容层、状态/配置/选择 HTTP 路由。 |
+| `index.js` | DSH 宿主插件：配置规范化、每端点官方 provider 与 watchdog、按会话守卫、V8 wire 兼容层、官方 bash 工具加载与本地调用守卫、状态/配置/选择 HTTP 路由。 |
 | `client.js` | Web 客户端：设置 section、会话标题旁选择器/修改路径、按会话阻塞提示、SSH 文件夹图标。 |
 | `cordis.patch.yml` | DSH bundle 的 patch 入口，只挂载官方执行宿主栈和 `ssh_pure`。 |
 | `package.json` | 插件清单、客户端注入声明、DSH engines 和入口导出。 |
 | `locale/zh.json`、`locale/en.json` | 插件管理器的标题与简介。完整双语界面词典在 `client.js`。 |
 | `icon.svg` | 插件图标。 |
-| `docs/PUBLISHING.md` | 面向维护者的 GitHub 发布步骤清单。 |
 | `CHANGELOG.md` | 版本记录。 |
 | `LICENSE` | MIT 许可证。 |
 

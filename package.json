@@ -1,11 +1,11 @@
 {
   "name": "ssh_pure",
-  "version": "2.3.1",
+  "version": "2.4.0",
   "private": true,
   "type": "module",
   "license": "MIT",
   "author": "ssh_pure contributors",
-  "description": "Vibe-coded DSH 0.3.x plugin for explicit per-session SSH execution, multiple endpoints per server, project-level remote directories, context tool host compatibility, and endpoint-isolated fail-closed safeguards.",
+  "description": "Vibe-coded DSH 0.3.x plugin for explicit per-session SSH execution, multiple endpoints per server, project-level remote directories, context tool host compatibility, remote bash, and endpoint-isolated fail-closed safeguards.",
   "keywords": [
     "dsh",
     "dsh-plugin",

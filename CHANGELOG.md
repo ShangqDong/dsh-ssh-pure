@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.4.0 — 2026-12-17 — 远程 bash 与文档/仓库整理
+
+### 新增与修复
+
+- 修复 SSH 远程会话中调用 `pwsh` 被 DSH 以「只在本地运行」拒绝的问题：DSH 的 `pwsh` 仍是本地专用工具，`ssh_pure` 不修改它，也不把 PowerShell 发往远端。插件在尚无同名 `bash` 工具时动态加载当前 DSH 自带的官方 `@deepseek-ai/dsh-tool-bash`；其 `host: 'bound'` 定义让 `bash` 经官方执行宿主在所选 SSH 端点执行，并使用该会话的 cwd 与沙箱策略。
+- 用 `tools.guard` 拒绝本地会话的 `bash` 调用，避免把面向 Linux 远端的命令在本机执行；本地仍使用 `pwsh`。卸载时解除 guard，并清理插件自己加载的官方 bash 子插件。
+- `GET /ssh-pure/status` 新增 `remoteBash`（`registered` / `state` / `error`）。已有同名工具、缺少服务或加载失败时记为 `unavailable`，不覆盖现有工具，也不影响端点路由。
+- 验证：真实 DSH 远程会话的 `bash` 在所选端点执行（cwd 和 Linux 标识正确；`workspace-write` 沙箱 `remote: true`、`enforcement: full`），本地 `bash` 调用被拒绝；原有两端点连接、两个会话绑定与 cwd 未变。
+
+### 文档与仓库布局
+
+- 将「修改过程」表移到 README 最前面，并加入 2.4.0 记录；同步功能、快速上手、状态字段、兼容性与限制说明。
+- 把维护者发布指引移出公开仓库（改存工作根的 `docs/`，不进入 Git），同步指引为 2.4.0、11 个公开文件。清理工作根中与 `code/` 重复的旧副本；代码仓库保留 README、LICENSE、CHANGELOG 等发布所需文件。
+
 ## 2.3.1 — 2026-12-17 — 远程会话中的上下文压缩
 
 ### 修复
@@ -16,7 +30,7 @@
 
 - 重写 [README](README.md)：说明 **Vibe Coding / vibecoding** 来源、非官方声明、功能、安全模型、配置、安装、已验证范围与兼容性。
 - 新增 MIT [LICENSE](LICENSE)、[.gitignore](.gitignore) 和本版本记录。
-- 新增 [维护者发布指引](docs/PUBLISHING.md)。
+- 新增维护者发布指引（2.4.0 起移出公开仓库）。
 
 ### 发布前的独立性与隐私清理
 

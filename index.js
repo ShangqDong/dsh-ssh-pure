@@ -21,7 +21,7 @@ const OFFICIAL_DAEMON_WIRE_VERSION = 15
 export const name = 'ssh_pure'
 export const inject = ['execHosts', 'toolExecHosts', 'agents', 'sessions', 'tools']
 
-const VERSION = '2.3.1'
+const VERSION = '2.4.0'
 const PREFIX = 'ssh-pure:'
 const LEGACY_HANDLE = 'ssh-pure'
 const STATUS_PATH = '/ssh-pure/status'
@@ -267,6 +267,8 @@ export function apply(ctx, rawPluginConfig) {
   const contextToolPatches = new Map()
   let contextToolState = { independent: [], missing: Array.from(CONTEXT_TOOL_NAMES) }
   let contextToolSummary = ''
+  let remoteBashState = { registered: false, state: 'starting', error: null }
+  let bashGuardDisposer = null
   let blockedSteps = 0
   let configError = null
   let runtimeConfig
@@ -360,6 +362,52 @@ export function apply(ctx, rawPluginConfig) {
         log('warn', 'could not restore a context tool host marker: ' + describeError(error))
       }
     }
+  }
+
+  // The official bash tool declares host: 'bound' and has a real remote
+  // execution path through the official exec-host API. Load it only when no
+  // bash definition exists, then deny its local branch: local Windows still
+  // uses pwsh, and a remote session must never fall back to a local command.
+  async function startRemoteBash() {
+    const existing = ctx.tools.get('bash')
+    if (existing !== undefined) {
+      const message = 'a bash tool is already registered'
+      remoteBashState = { registered: false, state: 'unavailable', error: message }
+      log('warn', 'remote bash not loaded: ' + message)
+      return
+    }
+    const required = ['shell', 'systemPrompt', 'shellEnv', 'workingDirectory']
+    const missing = required.filter((service) => ctx.get(service) === undefined)
+    if (missing.length > 0) throw new Error('missing DSH services: ' + missing.join(', '))
+    const bashPlugin = await ctx.loader.import('@deepseek-ai/dsh-tool-bash')
+    if (disposed) return
+    if (ctx.tools.get('bash') !== undefined) {
+      const message = 'a bash tool was registered while ssh_pure was loading it'
+      remoteBashState = { registered: false, state: 'unavailable', error: message }
+      log('warn', 'remote bash not loaded: ' + message)
+      return
+    }
+    const child = ctx.plugin(bashPlugin, {})
+    await child
+    if (disposed) return
+    const offered = ctx.tools.get('bash')
+    if (!offered || offered.host !== 'bound') throw new Error('the loaded bash tool does not declare host: bound')
+    bashGuardDisposer = ctx.tools.guard((execution) => {
+      if (execution.name === 'bash' && execution.host === undefined) {
+        return 'ssh_pure: bash is available only in a session explicitly bound to an SSH endpoint. Use pwsh for commands on the local host, or select a connected SSH endpoint beside the session title first.'
+      }
+      return undefined
+    })
+    remoteBashState = { registered: true, state: 'ready', error: null }
+    log('info', 'remote bash tool registered (host: bound; local calls denied)')
+  }
+
+  function stopRemoteBash() {
+    if (bashGuardDisposer) {
+      try { bashGuardDisposer() } catch {}
+      bashGuardDisposer = null
+    }
+    remoteBashState = { registered: false, state: 'stopped', error: null }
   }
 
   for (const server of runtimeConfig.servers) {
@@ -651,6 +699,11 @@ export function apply(ctx, rawPluginConfig) {
 
   async function startRuntime() {
     try { v8Compatibility = installV8Compatibility(log) } catch (error) { log('warn', 'could not install V8 wire compatibility: ' + describeError(error)) }
+    startRemoteBash().catch((error) => {
+      const message = describeError(error)
+      remoteBashState = { registered: false, state: 'unavailable', error: message }
+      log('warn', 'remote bash tool is unavailable: ' + message)
+    })
     let provider
     try {
       provider = await ctx.loader.import('@deepseek-ai/dsh-exec-host-ssh')
@@ -763,6 +816,7 @@ export function apply(ctx, rawPluginConfig) {
       endpoints: endpoints.map(endpointSnapshot),
       sessions,
       contextTools: { independent: contextToolState.independent.slice(), missing: contextToolState.missing.slice() },
+      remoteBash: { registered: remoteBashState.registered, state: remoteBashState.state, error: remoteBashState.error },
       blockedSteps,
     }
   }
@@ -974,6 +1028,7 @@ export function apply(ctx, rawPluginConfig) {
         try { controller.abort(new Error('ssh_pure plugin disposed')) } catch {}
       }
       for (const agent of Array.from(guardRecords.keys())) removeGuard(agent)
+      stopRemoteBash()
       restoreContextTools()
       try { removeV8Compatibility(v8Compatibility, log) } catch (error) { log('warn', 'could not remove V8 wire compatibility: ' + describeError(error)) }
       log('info', 'stopped')
