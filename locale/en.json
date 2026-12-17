@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "ssh_pure (per-session SSH endpoints)",
+    "description": "Choose an SSH server address per session and view or edit its project-specific remote working directory beside the session title; mark remote workspaces with an SSH folder icon and isolate connection failures to the sessions bound to that endpoint."
+  }
+}

@@ -1,0 +1,15 @@
+# ssh_pure: official exec-host stack plus per-session, user-controlled SSH endpoints.
+# The actual SSH providers are registered at runtime from the plugin's settings
+# (one official dsh-exec-host-ssh child per configured server address).
+- insert:
+    - id: ssh-pure-exec-host
+      name: '@deepseek-ai/dsh-exec-host'
+      config:
+        connectTimeoutMs: 85000
+    - id: ssh-pure-tool-exec-host
+      name: '@deepseek-ai/dsh-tool-exec-host'
+      config:
+        style: switch
+        allowHostSwitch: false
+    - id: ssh_pure
+      name: ssh_pure
