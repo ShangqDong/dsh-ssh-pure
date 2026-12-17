@@ -20,6 +20,7 @@
 | 记住项目路径 | 选过的路径保存在会话的 `workspace-root/change` 事件里。同服务器切换、切回本地再选远程、或 DSH 重启后，会优先恢复该会话在这个服务器上最近使用的目录。 |
 | 设置页面 | DSH 设置 → **SSH Pure**。可编辑服务器、端点、默认目录、主机公钥指纹、远端 Node 路径和心跳/超时参数；保存后插件自动重载。 |
 | 端点级心跳与故障隔离 | 每个端点独立探测。心跳失败达到阈值后，只取消绑定到该端点的 agent、清空其 inbox，并在宿主端拒绝它的新消息；界面同时显示该会话的阻塞原因。本地和其他宿主/端点不受影响。 |
+| 远程会话的上下文管理 | 为 `billion-context` 的六个上下文工具补齐宿主无关声明，使远程会话里也能调用 `compress` 等上下文工具。它们用当前会话 id 访问本机代理，不是在本地执行远程项目的工具。 |
 | 清晰的恢复路径 | 端点断线期间，把该死会话的下拉框切回「本地」或另一个已连接的端点即可继续；端点重新连上后，保留原绑定的会话也自动恢复可用。插件不会自动重选路由。 |
 | SSH 工作区标识 | 侧栏中，包含 `ssh_pure` 远程会话的工作区分组会显示带 `SSH` 字样的文件夹图标。它是纯展示增强，不参与路由。 |
 
@@ -149,7 +150,7 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 
 | 路由 | 用途 |
 |---|---|
-| `GET /ssh-pure/status` | 返回 `ok`、`plugin`、`version`、`config`、`configError`、`endpoints`、`sessions`、`blockedSteps`。`endpoints` 含 `handle`、`phase`（`connecting` / `connected` / `disconnected`）、`address`、`lastAttemptAt`、`lastProbeAt`、`lastOkAt`、`lastError`、`remoteHome`、`consecutiveFailures` 等。`sessions` 只列出选择 `ssh-pure:...`（或旧内部 handle）的已存在会话：`handle`、`cwd`、`blocked`、`reason`、`phase`、`address` 等。 |
+| `GET /ssh-pure/status` | 返回 `ok`、`plugin`、`version`、`config`、`configError`、`endpoints`、`sessions`、`blockedSteps`、`contextTools`（六个上下文工具的宿主兼容状态）。`endpoints` 含 `handle`、`phase`（`connecting` / `connected` / `disconnected`）、`address`、`lastAttemptAt`、`lastProbeAt`、`lastOkAt`、`lastError`、`remoteHome`、`consecutiveFailures` 等。`sessions` 只列出选择 `ssh-pure:...`（或旧内部 handle）的已存在会话：`handle`、`cwd`、`blocked`、`reason`、`phase`、`address` 等。 |
 | `POST /ssh-pure/config` | 请求体 `{ "config": { ... } }`（也接受直接配置对象）。经 `configEditor.edit` 规范化并保存到当前 profile，成功后重载插件；错误以 JSON 返回。 |
 | `POST /ssh-pure/select` | 请求体 `{ "sessionId": "...", "endpoint": "<handle>" | null, "cwd": "/abs/path" }`。`endpoint: null` 切回本地；远程 handle 必须存在且 `connected`。返回实际 `selection` 及 `cwdSource`（`requested`、`current`、`remembered`、`default` 或 `default-fallback`）。 |
 
@@ -159,9 +160,17 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 
 ### DSH 运行时兼容边界
 
-`ssh_pure` 只使用 DSH 0.3.x 的宿主服务与客户端服务（`execHosts`、`toolExecHosts`、`agents`、`sessions`、`configEditor`，以及 client 的 slot/projection/locale/conversation block API）。它**不修改 DSH 安装文件**，也不内置或拷贝 DSH 的官方源代码。其自身主机端和 Web 客户端代码都在本仓库中。DSH 的这些内部 API 不是稳定的跨版本公开契约；`package.json` 将 `engines.dsh` 限定在 `>=0.3.0-rc.3 <0.4.0`，但同一小版本序列内升级后仍建议先回归验证。
+`ssh_pure` 只使用 DSH 0.3.x 的宿主服务与客户端服务（`execHosts`、`toolExecHosts`、`agents`、`sessions`、`tools`、`configEditor`，以及 client 的 slot/projection/locale/conversation block API）。它**不修改 DSH 安装文件**，也不内置或拷贝 DSH 的官方源代码。其自身主机端和 Web 客户端代码都在本仓库中。DSH 的这些内部 API 不是稳定的跨版本公开契约；`package.json` 将 `engines.dsh` 限定在 `>=0.3.0-rc.3 <0.4.0`，但同一小版本序列内升级后仍建议先回归验证。
 
 `cordis.patch.yml` 只插入三个条目：`@deepseek-ai/dsh-exec-host`（`connectTimeoutMs: 85000`）、`@deepseek-ai/dsh-tool-exec-host`（`style: switch`、`allowHostSwitch: false`，模型没有换宿主工具）和 `ssh_pure`。SSH 协议本身由 DSH 自带的官方 `dsh-exec-host-ssh` 提供；插件在运行时按配置为每个端点加载一个官方 provider 实例。SSH 登录、远端执行、远端文件访问都不由 `ssh_pure` 重新实现。它也不负责管理你的 SSH 服务器、密钥或 known_hosts。
+
+### billion-context 上下文工具兼容
+
+某些 `billion-context` 版本把上下文管理工具注册为没有 `host` 字段的 DSH `ToolDefinition`。DSH 把缺省宿主解释为「仅本地」，于是会话绑定 SSH 后，模型调用 `compress` 等工具会在路由层被 `HOST_UNSUPPORTED` 拒绝（提示该工具只在本地运行）。这不是 SSH 命令失败，而是工具没有声明自己可在远程宿主下调用。
+
+这些上下文工具只通过当前会话 id 访问本机的 `billion-context` 代理，不使用 `exec.cwd`，也不读取或执行远程项目内容，因而在执行宿主路由语义上是「独立」的。`ssh_pure` 监听 `tools/change`：当出现下列六个未声明宿主、且 `execute` 含 `billion-context` 错误标记的工具时，会在内存里为它们及 DSH 派生的 `origin` 链补上 `host: 'independent'`：`compress`、`decompress`、`search_context`、`acp_status`、`acp_cache`、`acp_read_original_image`。已有 `host` 或根定义有 `resolveHost` 的工具一律不碰；插件卸载时恢复原属性。
+
+可通过 `GET /ssh-pure/status` 的 `contextTools.independent` 与 `contextTools.missing` 检查是否全部识别。缺少某项时，优先确认你的 `billion-context` 版本仍注册这些工具；长期方案是由它自己声明 `host: 'independent'`。`ssh_pure` 不会为了让所有工具可远程执行而绕过 DSH 的宿主路由。
 
 ### V8 序列化头兼容层（实验性）
 
@@ -176,7 +185,7 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 - 目前没有自动化端到端测试套件，只有语法检查、VM 逻辑冒烟与真实环境手工验证；欢迎提交可复现的问题和测试。
 - 侧栏 SSH 文件夹图标依赖当前 DSH Web 侧的列表 DOM 结构；DSH 改版后最坏情况只是图标不显示，不影响会话绑定、路径、选择器或宿主守卫。
 - 端点故障时不会自动切到另一个地址或本地；这是为了避免在无感知的情况下改变执行位置和数据边界。
-- 与某些工具/模型预设的兼容性取决于 DSH 的执行宿主路由和工具声明。是否可远程执行由 DSH 判断，不由 `ssh_pure` 绕过。
+- 未声明宿主路由的本地专用工具仍由 DSH 拒绝在远程会话调用；`ssh_pure` 只为上述六个 `billion-context` 上下文工具补声明，不绕过 DSH 的路由判断。工具/模型预设是否可远程执行仍取决于它们自己的声明。
 
 ## 文件
 

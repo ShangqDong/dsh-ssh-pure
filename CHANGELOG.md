@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.1 — 2026-12-17 — 远程会话中的上下文压缩
+
+### 修复
+
+- 为 `billion-context` 的六个上下文管理工具（`compress`、`decompress`、`search_context`、`acp_status`、`acp_cache`、`acp_read_original_image`）补上 DSH 缺失的宿主无关声明，修复远程会话里压缩上下文被 `HOST_UNSUPPORTED` 拒绝、模型反复重试的问题。这些工具只通过本机 `billion-context` 代理操作当前会话的上下文，不依赖 `exec.cwd`，也不会在本机读取或执行远程项目的文件。
+- 仅在工具未声明 `host`、根定义没有自己的 `resolveHost`，且 `execute` 带有 `billion-context` 的代理标记时生效；已有宿主声明的工具保持原样。仅修改内存中的工具定义，卸载 `ssh_pure` 时恢复原属性。
+- `GET /ssh-pure/status` 新增 `contextTools.independent` 与 `contextTools.missing`，用来确认这六个工具是否已获得兼容声明。
+
 ## 2.3.0 — 2026-12-17 — 首个公开版本
 
 这是 `ssh_pure` 整理后的首个 GitHub 公开发布候选。

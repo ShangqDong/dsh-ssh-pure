@@ -9,7 +9,7 @@
 
 ## 1. 发布前检查
 
-当前发布候选的版本号为 `2.3.0`（`package.json`、`index.js`、`CHANGELOG.md` 与 Git tag 应一致）。在项目目录中执行：
+当前发布候选的版本号为 `2.3.1`（`package.json`、`index.js`、`CHANGELOG.md` 与 Git tag 应一致）。在项目目录中执行：
 
 ```bash
 node --check index.js
@@ -18,7 +18,7 @@ node -e "const p=require('./package.json'); console.log(p.name,p.version,p.licen
 git --version
 ```
 
-确认 `node -e` 输出 `ssh_pure 2.3.0 MIT >=0.3.0-rc.3 <0.4.0`。随仓库公开的应当只有下列 12 个文件（`.git` 除外）：
+确认 `node -e` 输出 `ssh_pure 2.3.1 MIT >=0.3.0-rc.3 <0.4.0`。随仓库公开的应当只有下列 12 个文件（`.git` 除外）：
 
 ```text
 .gitignore
@@ -58,7 +58,7 @@ git add .
 git status --short
 git ls-files
 git diff --cached --stat
-git commit -m "release: ssh_pure 2.3.0"
+git commit -m "release: ssh_pure 2.3.1"
 ```
 
 `git ls-files` 的输出应与上面的 12 个文件一致；`git diff --cached --stat` 不应出现 `.env`、`node_modules`、日志或其它目录。若还要给 `package.json` 加指向自己仓库的 `repository` / `homepage` 字段，现在改完再提交（这些字段是可选元数据，不影响 DSH 安装）。
@@ -88,14 +88,14 @@ git log --oneline -1
 
 在无登录的浏览器窗口打开仓库，确认 README 正常渲染、显示 **MIT license**、文件列表与 `git ls-files` 相同。可点仓库右上角 About 齿轮，把 `package.json` 的 description 作为简介，并添加 topics：`dsh`、`dsh-plugin`、`ssh`、`remote-development`、`vibecoding`。
 
-## 4. 创建 v2.3.0 Release（可选但推荐）
+## 4. 创建 v2.3.1 Release（可选但推荐）
 
 ```bash
-git tag -a v2.3.0 -m "ssh_pure 2.3.0"
-git push origin v2.3.0
+git tag -a v2.3.1 -m "ssh_pure 2.3.1"
+git push origin v2.3.1
 ```
 
-然后到 GitHub 仓库的 **Releases → Draft a new release**，选择 tag `v2.3.0`，标题填 `ssh_pure 2.3.0`，把 [CHANGELOG](../CHANGELOG.md) 的 2.3.0 段作为发布说明，发布即可。GitHub 会自动为 tag 生成源码压缩包；不需要上传 `node_modules` 或本地构建物。只有需要二进制附件时才手工上传单文件产物。
+然后到 GitHub 仓库的 **Releases → Draft a new release**，选择 tag `v2.3.1`，标题填 `ssh_pure 2.3.1`，把 [CHANGELOG](../CHANGELOG.md) 的 2.3.1 段作为发布说明，发布即可。GitHub 会自动为 tag 生成源码压缩包；不需要上传 `node_modules` 或本地构建物。只有需要二进制附件时才手工上传单文件产物。
 
 ## 5. 发布后验收安装
 

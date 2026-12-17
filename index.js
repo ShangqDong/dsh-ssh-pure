@@ -19,15 +19,22 @@ const V8_COMPAT_KEY = Symbol.for('ssh_pure.v8WireCompatibility.v1')
 const OFFICIAL_DAEMON_WIRE_VERSION = 15
 
 export const name = 'ssh_pure'
-export const inject = ['execHosts', 'toolExecHosts', 'agents', 'sessions']
+export const inject = ['execHosts', 'toolExecHosts', 'agents', 'sessions', 'tools']
 
-const VERSION = '2.3.0'
+const VERSION = '2.3.1'
 const PREFIX = 'ssh-pure:'
 const LEGACY_HANDLE = 'ssh-pure'
 const STATUS_PATH = '/ssh-pure/status'
 const CONFIG_PATH = '/ssh-pure/config'
 const SELECT_PATH = '/ssh-pure/select'
 const BODY_LIMIT = 262144
+// billion-context's context tools call its local proxy using the owning session
+// id; they do not use exec.host or exec.cwd. Its older tool definitions omit
+// DSH's host marker, so the execution-host registry would reject them as
+// local-only while a session is remote. These are the six tools it registers.
+const CONTEXT_TOOL_NAMES = Object.freeze([
+  'compress', 'decompress', 'search_context', 'acp_status', 'acp_cache', 'acp_read_original_image',
+])
 
 const DEFAULT_CONFIG = {
   version: 1,
@@ -257,6 +264,9 @@ export function apply(ctx, rawPluginConfig) {
   const guardRecords = new Map()
   const endpoints = []
   const byHandle = new Map()
+  const contextToolPatches = new Map()
+  let contextToolState = { independent: [], missing: Array.from(CONTEXT_TOOL_NAMES) }
+  let contextToolSummary = ''
   let blockedSteps = 0
   let configError = null
   let runtimeConfig
@@ -278,6 +288,78 @@ export function apply(ctx, rawPluginConfig) {
       if (logger && typeof logger[level] === 'function') logger[level](line)
       else if (level === 'warn' || level === 'error') console.error(line)
     } catch {}
+  }
+
+  // Compatibility for billion-context releases which omit ToolDefinition.host.
+  // DSH's exec-host style has already derived copies (definition.origin -> root)
+  // before tools/change reaches us. Mark every definition in that chain as
+  // independent; keep the original descriptors so unloading ssh_pure leaves no
+  // mutation behind. Anything with an explicit host (bound/local-only) is left
+  // alone, and the execute marker keeps an unrelated same-named tool untouched.
+  function syncContextTools() {
+    const independent = []
+    const missing = []
+    for (const name of CONTEXT_TOOL_NAMES) {
+      let offered
+      try { offered = ctx.tools.get(name) } catch { missing.push(name); continue }
+      if (!offered || typeof offered !== 'object') { missing.push(name); continue }
+      if (offered.host === 'independent') { independent.push(name); continue }
+
+      const chain = []
+      const seen = new Set()
+      let current = offered
+      while (current !== null && typeof current === 'object' && !seen.has(current)) {
+        seen.add(current)
+        chain.push(current)
+        try { current = current.origin } catch { break }
+      }
+      const root = chain[chain.length - 1]
+      let isBillionContext = root.host === 'independent'
+      if (!isBillionContext) {
+        try {
+          isBillionContext = root.host === undefined
+            && root.resolveHost === undefined
+            && typeof root.execute === 'function'
+            && Function.prototype.toString.call(root.execute).includes('bili: proxy is down')
+        } catch {}
+      }
+      if (!isBillionContext) { missing.push(name); continue }
+
+      let applied = true
+      for (const definition of chain) {
+        if (definition.host === 'independent') continue
+        if (definition.host !== undefined) { applied = false; break }
+        const previous = Object.getOwnPropertyDescriptor(definition, 'host')
+        try {
+          Object.defineProperty(definition, 'host', {
+            value: 'independent', writable: true, enumerable: true, configurable: true,
+          })
+          if (!contextToolPatches.has(definition)) contextToolPatches.set(definition, previous)
+        } catch { applied = false; break }
+      }
+      if (applied && offered.host === 'independent') independent.push(name)
+      else missing.push(name)
+    }
+    contextToolState = { independent, missing }
+    const summary = independent.join(',')
+    if (summary !== contextToolSummary) {
+      contextToolSummary = summary
+      if (independent.length > 0) log('info', 'context tools can run with a remote session: ' + summary)
+    }
+  }
+
+  function restoreContextTools() {
+    for (const [definition, previous] of Array.from(contextToolPatches.entries())) {
+      contextToolPatches.delete(definition)
+      try {
+        const current = Object.getOwnPropertyDescriptor(definition, 'host')
+        if (!current || current.value !== 'independent') continue
+        if (previous === undefined) delete definition.host
+        else Object.defineProperty(definition, 'host', previous)
+      } catch (error) {
+        log('warn', 'could not restore a context tool host marker: ' + describeError(error))
+      }
+    }
   }
 
   for (const server of runtimeConfig.servers) {
@@ -680,6 +762,7 @@ export function apply(ctx, rawPluginConfig) {
       configError,
       endpoints: endpoints.map(endpointSnapshot),
       sessions,
+      contextTools: { independent: contextToolState.independent.slice(), missing: contextToolState.missing.slice() },
       blockedSteps,
     }
   }
@@ -866,6 +949,11 @@ export function apply(ctx, rawPluginConfig) {
       }
       return next()
     })
+    const offToolsChange = ctx.on('tools/change', () => {
+      if (disposed) return
+      try { syncContextTools() } catch (error) { log('warn', 'context tool host compatibility failed: ' + describeError(error)) }
+    })
+    try { syncContextTools() } catch (error) { log('warn', 'context tool host compatibility failed: ' + describeError(error)) }
     for (const agent of ctx.agents.list()) installGuard(agent)
 
     startRuntime().catch((error) => {
@@ -879,13 +967,14 @@ export function apply(ctx, rawPluginConfig) {
     return () => {
       disposed = true
       lifetime.abort()
-      for (const off of [offCreated, offDisposed, offPreStep]) {
+      for (const off of [offCreated, offDisposed, offPreStep, offToolsChange]) {
         try { if (typeof off === 'function') off() } catch {}
       }
       for (const controller of Array.from(activeAttempts)) {
         try { controller.abort(new Error('ssh_pure plugin disposed')) } catch {}
       }
       for (const agent of Array.from(guardRecords.keys())) removeGuard(agent)
+      restoreContextTools()
       try { removeV8Compatibility(v8Compatibility, log) } catch (error) { log('warn', 'could not remove V8 wire compatibility: ' + describeError(error)) }
       log('info', 'stopped')
     }
