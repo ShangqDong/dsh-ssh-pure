@@ -8,6 +8,10 @@
  * sessions and sessions on other healthy routes are never touched.
  */
 import { createRequire, syncBuiltinESMExports } from 'node:module'
+import * as nodeFs from 'node:fs/promises'
+import * as nodePath from 'node:path'
+import * as nodeOs from 'node:os'
+import { randomUUID } from 'node:crypto'
 
 const nodeRequire = createRequire(import.meta.url)
 const V8_COMPAT_KEY = Symbol.for('ssh_pure.v8WireCompatibility.v1')
@@ -19,14 +23,19 @@ const V8_COMPAT_KEY = Symbol.for('ssh_pure.v8WireCompatibility.v1')
 const OFFICIAL_DAEMON_WIRE_VERSION = 15
 
 export const name = 'ssh_pure'
-export const inject = ['execHosts', 'toolExecHosts', 'agents', 'sessions', 'tools']
+export const inject = ['execHosts', 'toolExecHosts', 'agents', 'sessions', 'tools', 'workingDirectory', 'storageDomain', 'workspaceRegistry']
 
-const VERSION = '2.4.0'
+const VERSION = '2.6.0'
 const PREFIX = 'ssh-pure:'
 const LEGACY_HANDLE = 'ssh-pure'
 const STATUS_PATH = '/ssh-pure/status'
 const CONFIG_PATH = '/ssh-pure/config'
 const SELECT_PATH = '/ssh-pure/select'
+const BROWSE_PATH = '/ssh-pure/browse'
+const LOCAL_DIRECTORY_PATH = '/ssh-pure/local-directory'
+const REMOTE_WORKSPACE_PATH = '/ssh-pure/workspaces/remote'
+const BINDING_DOMAIN = 'ssh_pure_workspaces'
+const LIST_LIMIT = 500
 const BODY_LIMIT = 262144
 // billion-context's context tools call its local proxy using the owning session
 // id; they do not use exec.host or exec.cwd. Its older tool definitions omit
@@ -257,6 +266,24 @@ function normalizeConfig(input) {
   return out
 }
 
+/** Validate a durable workspace binding read from our own storage domain. */
+function normalizeStoredBinding(value) {
+  if (!isObject(value)) throw new Error('ssh_pure workspace binding must be an object')
+  const serverId = checkId(value.serverId, 'workspace binding serverId')
+  const endpointId = checkId(value.endpointId, 'workspace binding endpointId')
+  const cwd = asRemoteDirectory(value.cwd)
+  if (!cwd) throw new Error('workspace binding cwd must be an absolute POSIX path')
+  if (typeof value.boundAt !== 'number' || !Number.isFinite(value.boundAt) || value.boundAt < 0) throw new Error('workspace binding boundAt is invalid')
+  if (typeof value.updatedAt !== 'number' || !Number.isFinite(value.updatedAt) || value.updatedAt < 0) throw new Error('workspace binding updatedAt is invalid')
+  if (!Array.isArray(value.claimedSessionIds) || value.claimedSessionIds.length > 10000) throw new Error('workspace binding claimedSessionIds is invalid')
+  const claimedSessionIds = []
+  for (const id of value.claimedSessionIds) {
+    if (typeof id !== 'string' || id.length === 0 || id.length > 256) throw new Error('workspace binding claimed session id is invalid')
+    if (!claimedSessionIds.includes(id)) claimedSessionIds.push(id)
+  }
+  return { serverId, endpointId, cwd, boundAt: value.boundAt, updatedAt: value.updatedAt, claimedSessionIds }
+}
+
 export function apply(ctx, rawPluginConfig) {
   let disposed = false
   const lifetime = new AbortController()
@@ -274,6 +301,15 @@ export function apply(ctx, rawPluginConfig) {
   let runtimeConfig
   let pluginEntry = null
   let v8Compatibility = null
+  let bindingDomain = null
+  let bindingTable = null
+  let bindingReady = false
+  let bindingError = null
+  let bindingInit = null
+  let bindingTimer = null
+  let reconciling = false
+  const bindings = new Map()
+  const autoErrors = new Map()
   try { pluginEntry = ctx.fiber && ctx.fiber.entry ? ctx.fiber.entry : null } catch {}
 
   try {
@@ -469,6 +505,11 @@ export function apply(ctx, rawPluginConfig) {
       const currentCwd = asRemoteDirectory(current.cwd)
       if (currentCwd) return { cwd: currentCwd, source: 'current' }
     }
+    const pending = pendingBindingFor(session)
+    if (pending && pending.binding.serverId === record.serverId) {
+      const rememberedCwd = asRemoteDirectory(pending.binding.cwd)
+      if (rememberedCwd) return { cwd: rememberedCwd, source: 'workspace' }
+    }
     const remembered = await rememberedRemoteCwd(session, record.serverId)
     if (remembered) return { cwd: remembered, source: 'remembered' }
     const fallback = asRemoteDirectory(record.defaultCwd) || asRemoteDirectory(record.remoteHome)
@@ -488,6 +529,268 @@ export function apply(ctx, rawPluginConfig) {
       },
     },
   )
+
+  // Read one directory on the selected daemon. This function is serialized and
+  // sent to the Linux exec host; it cannot touch the Windows host filesystem.
+  async function sshPureListDirectory(request, host) {
+    if (typeof request.path !== 'string' || request.path.charAt(0) !== '/') throw new Error('remote directory must be an absolute POSIX path')
+    const canonical = await host.fs.realpath(request.path)
+    const info = await host.fs.stat(canonical)
+    if (!info.isDirectory()) throw new Error('not a directory: ' + request.path)
+    const raw = await host.fs.readdir(canonical, { withFileTypes: true })
+    const names = raw.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
+    const limit = Math.max(1, Math.min(2000, Number(request.limit) || 500))
+    const parts = canonical.split('/').filter(Boolean)
+    const crumbs = [{ name: '/', path: '/', hidden: false }]
+    let current = ''
+    for (const part of parts) {
+      current += '/' + part
+      crumbs.push({ name: part, path: current, hidden: part.startsWith('.') })
+    }
+    const entries = names.slice(0, limit).map((name) => ({ name, path: current === '/' ? '/' + name : current + '/' + name, hidden: name.startsWith('.') }))
+    return { path: canonical, crumbs, entries, truncated: names.length > limit }
+  }
+
+  const listRemoteDirectories = ctx.execHosts.define(sshPureListDirectory, {
+    result: {
+      safeParse(value) {
+        if (isObject(value) && typeof value.path === 'string' && Array.isArray(value.crumbs) && Array.isArray(value.entries) && typeof value.truncated === 'boolean') {
+          return { success: true, data: value }
+        }
+        return { success: false, error: new Error('invalid ssh_pure remote directory listing') }
+      },
+    },
+  })
+
+  async function requestRemoteListing(record, inputPath) {
+    if (record.phase !== 'connected') throw httpError(409, 'endpoint is not connected: ' + record.handle)
+    const raw = inputPath === undefined || inputPath === null || inputPath === '' ? (record.remoteHome || record.defaultCwd) : inputPath
+    if (typeof raw !== 'string') throw httpError(400, 'path must be a string')
+    const path = asRemoteDirectory(raw)
+    if (!path) throw httpError(400, 'path must be an absolute POSIX path without control characters')
+    const controller = new AbortController()
+    activeAttempts.add(controller)
+    const onLifetime = () => controller.abort(new Error('ssh_pure plugin disposed'))
+    lifetime.signal.addEventListener('abort', onLifetime, { once: true })
+    const timeoutMs = Math.max(5000, Math.min(30000, runtimeConfig.probeTimeoutMs * 2))
+    const timer = setTimeout(() => controller.abort(new Error('ssh_pure remote directory request timed out')), timeoutMs)
+    try {
+      const listing = await listRemoteDirectories(record.handle, { path, limit: LIST_LIMIT }, { signal: controller.signal })
+      if (record.remoteHome) listing.home = record.remoteHome
+      return listing
+    } catch (error) {
+      if (error && error.httpStatus) throw error
+      throw httpError(502, 'could not list remote directory: ' + describeError(error))
+    } finally {
+      clearTimeout(timer)
+      lifetime.signal.removeEventListener('abort', onLifetime)
+      activeAttempts.delete(controller)
+    }
+  }
+
+  function bindingHandle(binding) {
+    return PREFIX + binding.serverId + ':' + binding.endpointId
+  }
+
+  function workspaceOfSession(session) {
+    if (!session || session.id === undefined) return null
+    let list = []
+    try { list = ctx.workspaceRegistry.list() } catch { return null }
+    const id = String(session.id)
+    for (const workspace of list) {
+      let ids = []
+      try { ids = Array.from(workspace.sessionIds || []) } catch {}
+      if (ids.some((candidate) => String(candidate) === id)) return workspace
+    }
+    return null
+  }
+
+  function bindingEligible(binding, session) {
+    if (binding.claimedSessionIds.includes(String(session.id))) return true
+    const created = session.header && session.header.createdAt
+    return typeof created === 'number' && Number.isFinite(created) && created >= binding.boundAt
+  }
+
+  function pendingBindingFor(session) {
+    if (!bindingReady) return null
+    const workspace = workspaceOfSession(session)
+    if (!workspace) return null
+    const binding = bindings.get(String(workspace.id))
+    if (!binding || !bindingEligible(binding, session)) return null
+    const record = byHandle.get(bindingHandle(binding)) || null
+    return { workspace, binding, record }
+  }
+
+  async function storeBinding(workspaceId, value) {
+    const record = normalizeStoredBinding(value)
+    if (!bindingReady || !bindingTable) throw new Error('ssh_pure workspace binding storage is unavailable: ' + (bindingError || 'not ready'))
+    await bindingTable.put(workspaceId, record)
+    bindings.set(workspaceId, record)
+    bindingError = null
+    return record
+  }
+
+  async function removeBinding(workspaceId) {
+    if (!bindingReady || !bindingTable) throw new Error('ssh_pure workspace binding storage is unavailable: ' + (bindingError || 'not ready'))
+    await bindingTable.delete(workspaceId)
+    bindings.delete(workspaceId)
+    for (const id of Array.from(autoErrors.keys())) {
+      const session = ctx.sessions.get(id)
+      if (!session || !pendingBindingFor(session)) autoErrors.delete(id)
+    }
+  }
+
+  async function bootstrapWorkspaceBindings() {
+    let workspaces = []
+    try { workspaces = ctx.workspaceRegistry.list() } catch (error) { log('warn', 'could not inspect workspaces for migrated bindings: ' + describeError(error)); return }
+    const now = Date.now()
+    for (const workspace of workspaces) {
+      if (disposed) return
+      const id = String(workspace.id)
+      if (bindings.has(id)) continue
+      let chosen = null
+      for (const sessionId of Array.from(workspace.sessionIds || [])) {
+        const session = ctx.sessions.get(sessionId)
+        if (!session) continue
+        let selection = null
+        try { selection = ctx.toolExecHosts.selectionOf(session) } catch {}
+        if (!selection || !byHandle.has(selection.host)) continue
+        const cwd = asRemoteDirectory(selection.cwd)
+        if (cwd) chosen = { host: selection.host, cwd }
+      }
+      if (!chosen) continue
+      const record = byHandle.get(chosen.host)
+      const claimedSessionIds = []
+      for (const sessionId of Array.from(workspace.sessionIds || [])) {
+        const session = ctx.sessions.get(sessionId)
+        if (!session) continue
+        let selection = null
+        try { selection = ctx.toolExecHosts.selectionOf(session) } catch {}
+        if (selection && selection.host === chosen.host && sameRemoteDirectory(selection.cwd, chosen.cwd)) claimedSessionIds.push(String(session.id))
+      }
+      try {
+        await storeBinding(id, { serverId: record.serverId, endpointId: record.endpointId, cwd: chosen.cwd, boundAt: now, updatedAt: now, claimedSessionIds })
+        log('info', 'migrated remote folder binding for workspace ' + id + ' -> ' + record.handle + ' ' + chosen.cwd)
+      } catch (error) { log('warn', 'could not migrate workspace binding ' + id + ': ' + describeError(error)) }
+    }
+  }
+
+  async function rememberWorkspaceSelection(session, record, cwd) {
+    const workspace = workspaceOfSession(session)
+    if (!workspace) return null
+    const id = String(workspace.id)
+    const existing = bindings.get(id)
+    const now = Date.now()
+    const claimedSessionIds = existing ? existing.claimedSessionIds.slice() : []
+    const sessionId = String(session.id)
+    if (!claimedSessionIds.includes(sessionId)) claimedSessionIds.push(sessionId)
+    const next = normalizeStoredBinding({
+      serverId: record.serverId, endpointId: record.endpointId, cwd,
+      boundAt: existing ? existing.boundAt : now, updatedAt: now, claimedSessionIds,
+    })
+    await storeBinding(id, next)
+    autoErrors.delete(sessionId)
+    log('info', 'workspace ' + id + ' remembers ' + record.handle + ' ' + cwd)
+    scheduleWorkspaceReconcile(0)
+    return next
+  }
+
+  async function forgetWorkspaceSelection(session) {
+    const workspace = workspaceOfSession(session)
+    if (!workspace) return null
+    const id = String(workspace.id)
+    const existed = bindings.has(id)
+    await removeBinding(id)
+    log('info', 'workspace ' + id + ' unbound from ssh_pure' + (existed ? '' : ' (no stored binding)'))
+    return id
+  }
+
+  async function reconcileWorkspaceBindings() {
+    if (disposed || !bindingReady || reconciling) return
+    reconciling = true
+    try {
+      for (const [workspaceId, binding] of Array.from(bindings.entries())) {
+        if (disposed) return
+        let workspace
+        try { workspace = ctx.workspaceRegistry.get(workspaceId) } catch {}
+        if (!workspace) continue
+        const record = byHandle.get(bindingHandle(binding)) || null
+        for (const sessionId of Array.from(workspace.sessionIds || [])) {
+          if (disposed) return
+          const session = ctx.sessions.get(sessionId)
+          if (!session) continue
+          let selection = null
+          try { selection = ctx.toolExecHosts.selectionOf(session) } catch { continue }
+          if (selection) continue
+          if (!bindingEligible(binding, session)) continue
+          const sid = String(session.id)
+          if (!record) {
+            autoErrors.set(sid, { message: 'remembered ssh_pure endpoint is no longer configured', at: Date.now() })
+            continue
+          }
+          if (record.phase !== 'connected') continue
+          const previousError = autoErrors.get(sid)
+          if (previousError && Date.now() - previousError.at < Math.max(500, runtimeConfig.retryMs)) continue
+          try {
+            const selected = await ctx.toolExecHosts.set(session, { host: record.handle, cwd: binding.cwd })
+            if (disposed) return
+            if (!selected || selected.host !== record.handle) throw new Error('the session did not retain the remembered ssh_pure endpoint')
+            autoErrors.delete(sid)
+            const current = bindings.get(workspaceId)
+            if (current && bindingHandle(current) === record.handle && sameRemoteDirectory(current.cwd, binding.cwd) && !current.claimedSessionIds.includes(sid)) {
+              try { await storeBinding(workspaceId, { ...current, claimedSessionIds: current.claimedSessionIds.concat(sid) }) }
+              catch (error) { log('warn', 'could not claim auto-bound session ' + sid + ': ' + describeError(error)) }
+            }
+            log('info', 'auto-applied remembered workspace ' + workspaceId + ' to session ' + sid + ' -> ' + record.handle + ' ' + binding.cwd)
+          } catch (error) {
+            if (disposed) return
+            const message = describeError(error)
+            autoErrors.set(sid, { message, at: Date.now() })
+            log('warn', 'remembered workspace binding could not be applied to session ' + sid + ': ' + message)
+          }
+        }
+      }
+    } finally { reconciling = false }
+  }
+
+  function scheduleWorkspaceReconcile(delay) {
+    if (disposed || bindingTimer !== null) return
+    bindingTimer = setTimeout(() => {
+      bindingTimer = null
+      if (disposed) return
+      void reconcileWorkspaceBindings().catch((error) => log('warn', 'workspace binding reconciliation failed: ' + describeError(error))).finally(() => {
+        scheduleWorkspaceReconcile(Math.max(250, Math.min(runtimeConfig.retryMs, 2000)))
+      })
+    }, typeof delay === 'number' ? delay : Math.max(250, Math.min(runtimeConfig.retryMs, 2000)))
+  }
+
+  async function initializeWorkspaceBindings() {
+    if (bindingReady) return
+    if (bindingInit) return bindingInit
+    bindingInit = (async () => {
+      const service = ctx.get('storageDomain')
+      if (!service || typeof service.open !== 'function') throw new Error('storageDomain service is unavailable')
+      const domain = await service.open({
+        name: BINDING_DOMAIN, version: 1,
+        tables: { bindings: { valueSchema: { parse(value) { return normalizeStoredBinding(value) } } } },
+      })
+      if (disposed) { await domain.close(); return }
+      bindingDomain = domain
+      bindingTable = domain.table('bindings')
+      bindings.clear()
+      for (const [workspaceId, record] of bindingTable.entries()) bindings.set(String(workspaceId), record)
+      bindingReady = true
+      bindingError = null
+      log('info', 'opened workspace binding storage (' + bindings.size + ' remembered folders)')
+      await bootstrapWorkspaceBindings()
+      if (!disposed) scheduleWorkspaceReconcile(0)
+    })()
+    try { await bindingInit } catch (error) {
+      bindingError = describeError(error)
+      log('warn', 'workspace binding storage is unavailable: ' + bindingError)
+    }
+  }
+
 
   function sleep(ms) {
     return new Promise((resolve) => {
@@ -510,6 +813,7 @@ export function apply(ctx, rawPluginConfig) {
     if (changed) {
       record.changedAt = Date.now()
       log('info', record.handle + ' connected; only sessions bound to this route may use it')
+      scheduleWorkspaceReconcile(0)
     }
   }
 
@@ -523,7 +827,12 @@ export function apply(ctx, rawPluginConfig) {
     for (const agent of agents) {
       let selection
       try { selection = ctx.toolExecHosts.selectionOf(agent.session) } catch { continue }
-      if (!selection || selection.host !== handle) continue
+      let bound = Boolean(selection && selection.host === handle)
+      if (!bound) {
+        const route = routeFor(agent.session)
+        bound = Boolean(route.managed && route.pending && route.record && route.record.handle === handle)
+      }
+      if (!bound) continue
       try { agent.cancel({ kind: 'hook', reason: 'ssh_pure: SSH 连接不可用，本会话已中断。' }) } catch (error) {
         log('warn', 'agent.cancel failed for ' + String(agent.id) + ': ' + describeError(error))
       }
@@ -551,7 +860,18 @@ export function apply(ctx, rawPluginConfig) {
     try { selection = ctx.toolExecHosts.selectionOf(session) } catch (error) {
       return { managed: true, blocked: true, reason: 'stale', message: describeError(error) }
     }
-    if (!selection) return { managed: false, blocked: false }
+    if (!selection) {
+      const pending = pendingBindingFor(session)
+      if (!pending) return { managed: false, blocked: false }
+      const workspaceId = String(pending.workspace.id)
+      if (!pending.record) {
+        return { managed: true, blocked: true, reason: 'stale', pending: true, binding: pending.binding, workspaceId }
+      }
+      const record = pending.record
+      const reason = record.phase === 'connected' ? 'applying' : record.phase
+      const autoError = autoErrors.get(String(session.id))
+      return { managed: true, blocked: true, reason, record, pending: true, binding: pending.binding, workspaceId, autoError: autoError ? autoError.message : null }
+    }
     const host = selection.host
     if (typeof host !== 'string') return { managed: false, blocked: false }
     const record = byHandle.get(host)
@@ -562,16 +882,21 @@ export function apply(ctx, rawPluginConfig) {
     return { managed: false, blocked: false }
   }
 
-  function blockedMessage(reason) {
+  function blockedMessage(reason, route) {
+    if (reason === 'applying') {
+      if (route && route.autoError) return 'ssh_pure: 已记住该文件夹的 SSH 位置，但恢复失败：' + route.autoError + '。消息未发送；可在会话上方重新选择端点或路径。'
+      return 'ssh_pure: 正在恢复该文件夹上次绑定的 SSH 位置，完成前消息未发送。请在会话上方选择其他端点或路径，或稍后重试。'
+    }
     if (reason === 'connecting') return 'ssh_pure: 该会话所选 SSH 端点尚未连接，消息未发送。'
     if (reason === 'disconnected') return 'ssh_pure: 该会话所选 SSH 端点连接不可用，消息未发送。'
+    if (reason === 'stale' && route && route.pending) return 'ssh_pure: 该文件夹记住的 SSH 端点已不存在，请重新选择端点或路径，消息未发送。'
     return 'ssh_pure: 该会话绑定到了已不存在的 ssh_pure 端点，请重新选择端点，消息未发送。'
   }
 
   function canAdmit(session) {
     const route = routeFor(session)
     if (!route.managed || !route.blocked) return null
-    return blockedMessage(route.reason)
+    return blockedMessage(route.reason, route)
   }
 
   function installGuard(agent) {
@@ -698,6 +1023,8 @@ export function apply(ctx, rawPluginConfig) {
   }
 
   async function startRuntime() {
+    await initializeWorkspaceBindings()
+    if (disposed) return
     try { v8Compatibility = installV8Compatibility(log) } catch (error) { log('warn', 'could not install V8 wire compatibility: ' + describeError(error)) }
     startRemoteBash().catch((error) => {
       const message = describeError(error)
@@ -807,6 +1134,47 @@ export function apply(ctx, rawPluginConfig) {
       const status = selectionStatus(selection)
       if (status !== null) sessions[String(session.id)] = status
     }
+    for (const session of list) {
+      const sid = String(session.id)
+      if (hasOwn(sessions, sid)) continue
+      let pending = null
+      try { pending = pendingBindingFor(session) } catch {}
+      if (!pending) continue
+      const record = pending.record
+      const autoError = autoErrors.get(sid)
+      sessions[sid] = {
+        handle: bindingHandle(pending.binding),
+        cwd: pending.binding.cwd,
+        blocked: true,
+        reason: record ? (record.phase === 'connected' ? 'applying' : record.phase) : 'stale',
+        phase: record ? record.phase : 'stale',
+        serverId: record ? record.serverId : pending.binding.serverId,
+        serverName: record ? record.serverName : null,
+        endpointId: record ? record.endpointId : pending.binding.endpointId,
+        endpointLabel: record ? record.label : null,
+        address: record ? record.address : null,
+        defaultCwd: record ? record.defaultCwd : null,
+        workspaceBinding: true,
+        workspaceId: String(pending.workspace.id),
+        autoError: autoError ? autoError.message : null,
+      }
+    }
+    const workspaceBindings = []
+    for (const [workspaceId, binding] of bindings.entries()) {
+      let workspace = null
+      try { workspace = ctx.workspaceRegistry.get(workspaceId) } catch {}
+      const record = byHandle.get(bindingHandle(binding)) || null
+      workspaceBindings.push({
+        workspaceId, title: workspace ? workspace.title : null, path: workspace ? workspace.path : null,
+        handle: bindingHandle(binding), serverId: binding.serverId, endpointId: binding.endpointId,
+        serverName: record ? record.serverName : null, endpointLabel: record ? record.label : null,
+        address: record ? record.address : null,
+        cwd: binding.cwd, boundAt: binding.boundAt, updatedAt: binding.updatedAt,
+        claimedSessionIds: binding.claimedSessionIds.slice(),
+        phase: record ? record.phase : 'missing', connected: Boolean(record && record.phase === 'connected'),
+        missing: !record, workspaceExists: Boolean(workspace),
+      })
+    }
     return {
       ok: true,
       plugin: 'ssh_pure',
@@ -817,6 +1185,7 @@ export function apply(ctx, rawPluginConfig) {
       sessions,
       contextTools: { independent: contextToolState.independent.slice(), missing: contextToolState.missing.slice() },
       remoteBash: { registered: remoteBashState.registered, state: remoteBashState.state, error: remoteBashState.error },
+      bindingReady, bindingError, workspaceBindings,
       blockedSteps,
     }
   }
@@ -924,7 +1293,13 @@ export function apply(ctx, rawPluginConfig) {
       if (!hasOwn(body, 'endpoint')) throw httpError(400, 'endpoint is required (a handle or null for local)')
       if (body.endpoint === null) {
         await ctx.toolExecHosts.set(session, undefined)
-        return sendJson(res, 200, { ok: true, sessionId, selection: null }, req.method)
+        let workspaceUnbound = null
+        let bindingWarning = null
+        try { workspaceUnbound = await forgetWorkspaceSelection(session) } catch (error) {
+          bindingWarning = describeError(error)
+          log('warn', 'session ' + sessionId + ' was switched to local, but its remembered workspace binding was not cleared: ' + bindingWarning)
+        }
+        return sendJson(res, 200, { ok: true, sessionId, selection: null, workspaceUnbound, bindingWarning }, req.method)
       }
       if (typeof body.endpoint !== 'string' || !body.endpoint) throw httpError(400, 'endpoint must be a handle or null')
       const record = byHandle.get(body.endpoint)
@@ -965,17 +1340,136 @@ export function apply(ctx, rawPluginConfig) {
       }
       if (!selected || selected.host !== record.handle) throw httpError(409, 'the session did not retain the selected ssh_pure endpoint')
       log('info', 'session ' + sessionId + ' -> ' + record.handle + ' cwd ' + selected.cwd + ' (' + choice.source + ')')
+      let workspaceBinding = null
+      let bindingWarning = null
+      try { workspaceBinding = await rememberWorkspaceSelection(session, record, selected.cwd) } catch (error) {
+        bindingWarning = describeError(error)
+        log('warn', 'session ' + sessionId + ' selected SSH, but its workspace binding was not saved: ' + bindingWarning)
+      }
       return sendJson(res, 200, {
         ok: true,
         sessionId,
         selection: { host: selected.host, cwd: selected.cwd },
         cwdSource: choice.source,
+        workspaceBinding,
+        bindingWarning,
       }, req.method)
     } catch (error) {
       if (!error.httpStatus) log('warn', 'selection change failed: ' + describeError(error))
       return sendJson(res, error.httpStatus || 409, { ok: false, error: describeError(error) }, req.method)
     }
   }
+
+  async function handleLocalDirectory(req, res) {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, req.method, { allow: 'POST' })
+    if (!isSameOrigin(req)) return sendJson(res, 403, { ok: false, error: 'cross-origin directory changes are refused' }, req.method)
+    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+      return sendJson(res, 415, { ok: false, error: 'content-type must be application/json' }, req.method)
+    }
+    try {
+      const body = await readJsonBody(req)
+      if (!isObject(body)) throw httpError(400, 'body must be a JSON object')
+      const sessionId = body.sessionId
+      if (typeof sessionId !== 'string' || sessionId.length === 0) throw httpError(400, 'sessionId is required')
+      const session = ctx.sessions.get(sessionId)
+      if (!session) throw httpError(404, 'session not found: ' + sessionId)
+      if (typeof body.path !== 'string' || body.path.length === 0) throw httpError(400, 'path is required')
+      let selection = null
+      try { selection = ctx.toolExecHosts.selectionOf(session) } catch (error) {
+        throw httpError(409, 'cannot change the local directory while the session selection is unavailable: ' + describeError(error))
+      }
+      if (selection) throw httpError(409, 'switch this session to local before changing its local working directory')
+      if (pendingBindingFor(session)) throw httpError(409, 'this session is restoring an SSH workspace binding; switch it to local before changing its local working directory')
+      const agent = ctx.agents.get(sessionId)
+      if (!agent) throw httpError(409, 'session has no live agent')
+      const changed = await ctx.workingDirectory.set(agent, body.path)
+      log('info', 'session ' + sessionId + ' local working directory -> ' + changed)
+      return sendJson(res, 200, { ok: true, sessionId, cwd: changed }, req.method)
+    } catch (error) {
+      if (!error.httpStatus) log('warn', 'local directory change failed: ' + describeError(error))
+      return sendJson(res, error.httpStatus || 400, { ok: false, error: describeError(error) }, req.method)
+    }
+  }
+
+  async function handleBrowse(req, res) {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, req.method, { allow: 'POST' })
+    if (!isSameOrigin(req)) return sendJson(res, 403, { ok: false, error: 'cross-origin directory listing is refused' }, req.method)
+    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+      return sendJson(res, 415, { ok: false, error: 'content-type must be application/json' }, req.method)
+    }
+    try {
+      const body = await readJsonBody(req)
+      if (!isObject(body)) throw httpError(400, 'body must be a JSON object')
+      if (typeof body.endpoint !== 'string' || !body.endpoint) throw httpError(400, 'endpoint is required')
+      const record = byHandle.get(body.endpoint)
+      if (!record) throw httpError(404, 'unknown ssh_pure endpoint: ' + body.endpoint)
+      if (body.path !== undefined && body.path !== null && typeof body.path !== 'string') throw httpError(400, 'path must be a string')
+      const listing = await requestRemoteListing(record, body.path === null ? undefined : body.path)
+      return sendJson(res, 200, { ok: true, listing }, req.method)
+    } catch (error) {
+      if (!error.httpStatus) log('warn', 'remote directory listing failed: ' + describeError(error))
+      return sendJson(res, error.httpStatus || 400, { ok: false, error: describeError(error) }, req.method)
+    }
+  }
+
+  async function handleCreateRemoteWorkspace(req, res) {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, req.method, { allow: 'POST' })
+    if (!isSameOrigin(req)) return sendJson(res, 403, { ok: false, error: 'cross-origin workspace creation is refused' }, req.method)
+    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+      return sendJson(res, 415, { ok: false, error: 'content-type must be application/json' }, req.method)
+    }
+    let createdWorkspace = null
+    let anchor = null
+    try {
+      const body = await readJsonBody(req)
+      if (!isObject(body)) throw httpError(400, 'body must be a JSON object')
+      if (typeof body.endpoint !== 'string' || !body.endpoint) throw httpError(400, 'endpoint is required')
+      const record = byHandle.get(body.endpoint)
+      if (!record) throw httpError(404, 'unknown ssh_pure endpoint: ' + body.endpoint)
+      const requestedCwd = asRemoteDirectory(body.cwd)
+      if (!requestedCwd) throw httpError(400, 'cwd must be an absolute POSIX path without control characters')
+      const listing = await requestRemoteListing(record, requestedCwd)
+      let title = listing.path === '/' ? 'SSH /' : (listing.path.split('/').filter(Boolean).pop() || 'SSH workspace')
+      if (body.title !== undefined && body.title !== null && typeof body.title !== 'string') throw httpError(400, 'title must be a string')
+      if (typeof body.title === 'string' && body.title.trim()) title = cleanText(body.title, 'workspace title', 120, true)
+      for (const [workspaceId, binding] of bindings.entries()) {
+        if (bindingHandle(binding) !== record.handle || !sameRemoteDirectory(binding.cwd, listing.path)) continue
+        let existing = null
+        try { existing = ctx.workspaceRegistry.get(workspaceId) } catch {}
+        if (!existing) continue
+        scheduleWorkspaceReconcile(0)
+        return sendJson(res, 200, {
+          ok: true, existing: true,
+          workspace: { workspaceId: String(existing.id), path: existing.path, title: existing.title },
+          binding,
+        }, req.method)
+      }
+      const root = nodePath.join(process.env.DSH_HOME || nodePath.join(nodeOs.homedir(), '.dsh'), 'ssh-pure', 'workspaces')
+      await nodeFs.mkdir(root, { recursive: true })
+      anchor = nodePath.join(root, randomUUID())
+      await nodeFs.mkdir(anchor, { recursive: false })
+      createdWorkspace = await ctx.workspaceRegistry.create(anchor, title)
+      const binding = await storeBinding(String(createdWorkspace.id), {
+        serverId: record.serverId, endpointId: record.endpointId, cwd: listing.path,
+        boundAt: Date.now(), updatedAt: Date.now(), claimedSessionIds: [],
+      })
+      log('info', 'created remote workspace ' + String(createdWorkspace.id) + ' from ' + record.handle + ' ' + listing.path)
+      scheduleWorkspaceReconcile(0)
+      return sendJson(res, 200, {
+        ok: true,
+        workspace: { workspaceId: String(createdWorkspace.id), path: createdWorkspace.path, title: createdWorkspace.title },
+        binding,
+      }, req.method)
+    } catch (error) {
+      if (createdWorkspace) {
+        try { await ctx.workspaceRegistry.delete(createdWorkspace.id) } catch (cleanupError) { log('warn', 'could not roll back remote workspace record: ' + describeError(cleanupError)) }
+      }
+      if (anchor) { try { await nodeFs.rm(anchor, { recursive: true, force: true }) } catch {} }
+      if (!error.httpStatus) log('warn', 'remote workspace creation failed: ' + describeError(error))
+      return sendJson(res, error.httpStatus || 409, { ok: false, error: describeError(error) }, req.method)
+    }
+  }
+
 
   function wrapRoute(handler) {
     return (req, res) => {
@@ -988,7 +1482,10 @@ export function apply(ctx, rawPluginConfig) {
 
   ctx.effect(() => {
     const offCreated = ctx.on('agent/created', (payload) => {
-      if (!disposed && payload && payload.agent) installGuard(payload.agent)
+      if (!disposed && payload && payload.agent) {
+        installGuard(payload.agent)
+        if (bindingReady) scheduleWorkspaceReconcile(0)
+      }
     })
     const offDisposed = ctx.on('agent/disposed', (payload) => {
       if (payload && payload.agent) removeGuard(payload.agent)
@@ -1021,6 +1518,7 @@ export function apply(ctx, rawPluginConfig) {
     return () => {
       disposed = true
       lifetime.abort()
+      if (bindingTimer !== null) { clearTimeout(bindingTimer); bindingTimer = null }
       for (const off of [offCreated, offDisposed, offPreStep, offToolsChange]) {
         try { if (typeof off === 'function') off() } catch {}
       }
@@ -1031,7 +1529,17 @@ export function apply(ctx, rawPluginConfig) {
       stopRemoteBash()
       restoreContextTools()
       try { removeV8Compatibility(v8Compatibility, log) } catch (error) { log('warn', 'could not remove V8 wire compatibility: ' + describeError(error)) }
-      log('info', 'stopped')
+      return (async () => {
+        if (bindingInit) { try { await bindingInit } catch {} }
+        const domain = bindingDomain
+        bindingDomain = null
+        bindingTable = null
+        bindingReady = false
+        if (domain) { try { await domain.close() } catch (error) { log('warn', 'could not close workspace binding storage: ' + describeError(error)) } }
+        bindings.clear()
+        autoErrors.clear()
+        log('info', 'stopped')
+      })()
     }
   }, 'ssh_pure: per-session remote routing and fail-closed guards')
 
@@ -1045,6 +1553,9 @@ export function apply(ctx, rawPluginConfig) {
       })],
       [CONFIG_PATH, wrapRoute(handleConfig)],
       [SELECT_PATH, wrapRoute(handleSelect)],
+      [BROWSE_PATH, wrapRoute(handleBrowse)],
+      [LOCAL_DIRECTORY_PATH, wrapRoute(handleLocalDirectory)],
+      [REMOTE_WORKSPACE_PATH, wrapRoute(handleCreateRemoteWorkspace)],
     ]
     for (const [path, handler] of routes) {
       try {

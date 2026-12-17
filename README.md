@@ -8,6 +8,8 @@
 
 | 版本与日期 | 相对上一版的修改核心 |
 |---|---|
+| **2.6.0** · 2026-12-17 | **统一「修改目录」入口，并支持本地会话修改目录**：标题旁原来的远端「修改路径」与远端「浏览路径」合并为一个「修改目录」按钮，打开 DSH 官方目录对话框；可在其中浏览选择或直接输入目录路径，本地与 SSH 会话都有该入口。远端仍通过官方执行宿主校验，本地经新路由 `POST /ssh-pure/local-directory` 调用当前 DSH 的 `workingDirectory.set`，只改当前本地会话且不绕过宿主路由。修改 `index.js`（`workingDirectory` 注入、本地目录路由）、`client.js`（统一按钮、本地/远程目录来源）、`package.json`、`README.md`、`CHANGELOG.md`。验证：`node --check`；真实 DSH 重载 2.6.0 后两端点连通、原会话不变；HTTP 实测新路由的 405/404/400、拒绝已绑定远端的会话及缺失目录；标题栏所选本地目录修改实际生效，随后恢复原目录。 |
+| **2.5.0** · 2026-12-17 | **工作区绑定记忆、目录浏览与远程新建**：显式选择过 SSH 的文件夹现在以工作区 id 持久化 `serverId`、`endpointId` 和 `cwd`。该工作区之后新开的、尚未显式选宿主且符合绑定资格的会话，在端点连上时自动应用这份绑定；端点断开会保留绑定并在重连后自动恢复，不会自动改选其他地址或本地。标题旁新增「浏览路径」只读远端目录；新建工作区时可先选本地或远程，再在已连接端点上选择目录并直接登记远程工作区。本地会话也显示工作目录。修改 `index.js`（`storageDomain` 持久化、`workspaceRegistry` 自动绑定、目录浏览/远程工作区路由）、`client.js`（目录流程与标题栏）、`package.json`、`README.md`、`CHANGELOG.md`。验证：node --check；真实 DSH 重载 2.5.0 后两端点连通、原有会话和绑定保持；HTTP 实测远端目录浏览（列目录、非法相对路径、缺失目录）、创建临时远程工作区、重复检测和新会话自动应用绑定；临时断联仅阻塞绑定故障端点的会话，恢复后自动应用；断联时手动为同一会话切换端点并改 cwd 成功；切回本地解除绑定。临时测试会话/工作区/日志/远端目录均已清理，临时测试路由已移除并重载。 |
 | **2.4.0** · 2026-12-17 | **远程 bash，以及 README 与仓库布局整理**：DSH 的 `pwsh` 仍是本地专用工具。`ssh_pure` 在没有同名工具时动态加载当前 DSH 自带的官方 `@deepseek-ai/dsh-tool-bash`；其 `bash` 定义标记 `host: 'bound'`，由官方执行宿主在所选端点运行，并用 `tools.guard` 拒绝本地会话调用 `bash`（本地继续使用 `pwsh`），卸载时清理。`GET /ssh-pure/status` 新增 `remoteBash`。用真实 DSH 远程会话验证了远端 bash、cwd 与远端 `workspace-write` 沙箱，本地 bash 调用被拒绝。同步修改 `index.js`、`package.json`、`README.md`、`CHANGELOG.md`；把「修改过程」移到 README 开头，将维护者发布指引移出插件仓库，并清理工作根的重复副本。 |
 | **2.3.1** · 2026-12-17（在已上传 GitHub 的 2.3.0 之后） | **远程会话的上下文管理**：`billion-context` 的六个上下文工具缺少 DSH 宿主声明，远程会话调用 `compress` 等会被 `HOST_UNSUPPORTED` 拒绝并反复重试。`index.js` 通过 `tools/change` 为带 `billion-context` 代理标记的定义（包括 DSH 的 `origin` 包装链）补上内存态 `host: 'independent'`，卸载时恢复；`GET /ssh-pure/status` 新增 `contextTools.independent` / `contextTools.missing`。同步修改 `package.json`、`README.md`、`CHANGELOG.md`。验证：语法检查和 VM mock 通过；真实 DSH 远程会话中调用 `compress` 成功压缩历史，随后切回本地。 |
 | **2.3.0** · 2026-12-17（首次上传 GitHub） | **首次公开版本**：重写公开 README、补充 Vibe Coding 与 MIT 声明、新增 CHANGELOG 和发布指引；清理个人默认配置、旧插件私有元数据回退逻辑和第三方命名引用。公开包汇总了 2.0–2.2 的能力，新安装默认 `servers: []`。 |
@@ -20,17 +22,19 @@
 > [!IMPORTANT]
 > **这是一个 Vibe Coding / vibecoding 项目。** 代码、界面与文档由 AI 编程助手在真实使用反馈中反复生成、修改并验证，属于对话式编程的产物。它**不是 DeepSeek 官方项目**，没有得到 DeepSeek 的认可或背书，也没有经过正式的安全审计。用于生产或敏感环境前，请自行审查代码和 DSH 的权限边界，并先做隔离验证。项目按「现状」提供，不附带任何担保，详见 [许可证](#许可证与声明)。
 
-**English overview:** ssh_pure is a vibe-coded, community-maintained plugin for DeepSeek Harness 0.3.x. Sessions stay local unless you explicitly bind them to a configured SSH endpoint. The session header shows and edits the endpoint and its remote project directory; one server may expose multiple switchable endpoints without changing the session; an unavailable endpoint interrupts only the sessions bound to it. Not affiliated with or endorsed by DeepSeek. MIT licensed.
+**English overview:** ssh_pure is a vibe-coded, community-maintained plugin for DeepSeek Harness 0.3.x. Sessions stay local unless you explicitly bind them to a configured SSH endpoint; a workspace remembers its endpoint and cwd and can re-apply that binding to new sessions after reconnecting. The session header shows and edits the endpoint and its working directory, with a unified Change directory dialog for both local and remote sessions that can browse folders or accept a typed path. A new workspace can be created as local or SSH. One server may expose multiple switchable endpoints without changing the session; an unavailable endpoint interrupts only the sessions bound to it. Not affiliated with or endorsed by DeepSeek. MIT licensed.
 
 ## 功能
 
 | 能力 | 行为 |
 |---|---|
-| 默认本地，显式绑定 | 安装后不会自动把现有或新会话改成远程。只有你从标题旁的下拉框选择远程端点，或通过选择 API 明确指定，会话才会走该路由。 |
+| 默认本地，首次显式绑定 | 安装后不会自动把已有会话改成远程。首次由你在标题旁选择端点（或明确调用选择 API）后，该文件夹会记住端点与路径；此后这个工作区里符合绑定资格且没有显式宿主的会话，会在端点连接后自动应用绑定。 |
+| 工作区绑定记忆 | 绑定按工作区 id 保存在 `ssh_pure` 的 `storageDomain` 中（仅 server/endpoint 标识与 POSIX cwd，不存文件内容）。端点断开时保留绑定，重连成功后自动恢复这些会话；断线时也可在标题旁选另一个已连接端点、修改目录或切回本地（切回本地会解除该文件夹的绑定）。 |
 | 同一会话切换多个地址 | 一个「服务器」可以配置多个「端点」（同一台机器在不同网络中的 SSH 地址）。切换端点不会新建或替换会话；会话 id 保持不变。同一服务器的端点间切换保留当前远程 cwd。 |
-| 标题旁显示端点与路径 | 会话标题旁显示执行宿主选择器和当前远程项目目录；选项包含配置的地址（IP / 地址仅用于展示，真正的 SSH 目标由 `target` 决定）。 |
-| 原地修改项目目录 | 远程会话标题旁有「修改路径」。输入以 `/` 开头的绝对 POSIX 路径并保存；由官方执行宿主确认目录真实存在且为目录。它只影响当前会话，不会修改本地路径或其他会话。 |
+| 标题旁显示端点与路径 | 会话标题旁显示执行宿主选择器和当前工作目录；远程会话显示所选端点与远程 cwd，本地会话也显示自己的本地工作目录。选项包含配置的地址（IP / 地址仅用于展示，真正的 SSH 目标由 `target` 决定）。 |
+| 统一「修改目录」入口（本地与远程） | 标题旁只有一个「修改目录」按钮，打开 DSH 的目录对话框：可浏览后选择，也可直接输入路径。SSH 会话用所选端点的官方执行宿主读取远端目录并校验绝对 POSIX 路径；本地会话用 DSH 的 `uiWorkspace.listDirectory` 浏览，并通过官方 `workingDirectory.set` 修改。路径只影响当前会话。 |
 | 记住项目路径 | 选过的路径保存在会话的 `workspace-root/change` 事件里。同服务器切换、切回本地再选远程、或 DSH 重启后，会优先恢复该会话在这个服务器上最近使用的目录。 |
+| 新建工作区先选本地或远程 | 新工作区的目录流程先提供「本地」和「SSH」两个入口。选本地进入 DSH 原有本地目录浏览器；选 SSH 后可选择任一已连接端点、输入或浏览远端目录，并直接创建登记到该路径的远程工作区，无需先选本地目录再改宿主。 |
 | 设置页面 | DSH 设置 → **SSH Pure**。可编辑服务器、端点、默认目录、主机公钥指纹、远端 Node 路径和心跳/超时参数；保存后插件自动重载。 |
 | 端点级心跳与故障隔离 | 每个端点独立探测。心跳失败达到阈值后，只取消绑定到该端点的 agent、清空其 inbox，并在宿主端拒绝它的新消息；界面同时显示该会话的阻塞原因。本地和其他宿主/端点不受影响。 |
 | 远程会话的上下文管理 | 为 `billion-context` 的六个上下文工具补齐宿主无关声明，使远程会话里也能调用 `compress` 等上下文工具。它们用当前会话 id 访问本机代理，不是在本地执行远程项目的工具。 |
@@ -79,9 +83,11 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 2. 点击 **添加服务器**：填写名称、默认远程工作目录，以及可选的 `hostKey` 和 `node`；在服务器下点击 **添加地址**，至少添加一个端点。`target` 是实际连接用的 SSH 别名或 `user@host`；`address` 只是显示在标题旁的 IP/地址，不用于连接。
 3. 点击 **保存设置**。插件会重载，状态区从「连接中」变为「已连接」。首次注册官方执行宿主可能需要几秒到数十秒，受 `initialTimeoutMs` 和 `registrationWaitMs` 约束。
 4. 打开或新建一个会话，它默认仍在本地执行。在会话标题旁的下拉框选择刚配置的端点。若端点尚未连接则不能选；连接成功后选择即可，**会话 id 不变**。
-5. 标题旁会显示当前端点与远程工作目录。点击 **修改路径** 可填一个存在的绝对目录，例如 `/home/alice/project/foo`。保存只改变这个会话的远程项目目录。
+5. 标题旁会显示当前端点与工作目录；本地会话也会显示自己的本地工作目录。本地和远程都可以点击 **修改目录**，在 DSH 的目录对话框中浏览选择，或直接输入一个存在的目录（例如远端的 `/home/alice/project/foo`）。保存只改变这个会话的工作目录；远程目录必须是绝对 POSIX 路径，由官方执行宿主确认存在。
 6. 同一服务器的多个地址直接在下拉框间切换即可，当前项目目录会保留。切回本地时会话仍用原来的本地工作区；再次选该服务器时，会恢复该会话上次使用的项目目录（如果找不到可用目录，再尝试服务器默认目录）。推断出的目录失效时会退回默认目录，之后可手动修改。
 7. 会话在远端时用 `bash` 执行 Linux 命令。该工具由插件加载的官方 `dsh-tool-bash` 提供，实际在所选 SSH 端点执行。`pwsh` 仍只用于本地；`ssh_pure` 不会把本地 `pwsh` 调用转发到远端。
+8. **工作区绑定记忆**：一个工作区里的会话选过 SSH 端点后，插件记住该工作区的端点与 cwd。之后在此工作区新建、尚未显式选宿主的会话，会在端点已连接时自动应用到同一端点和路径；端点断开时保留绑定，重连成功后自动恢复。断线期间可在标题旁改选另一个已连接的端点，或切回本地（这会解除文件夹绑定）。已有且未被选中的旧会话不会被批量改动。
+9. **新建工作区先选本地或远程**：新建工作区时先选择「本地」或「SSH」。本地进入 DSH 原有目录浏览器；SSH 则选择已连接的端点，输入或浏览一个**已存在**的远端目录后创建远程工作区。它不会替你 `mkdir` 远端目录；创建的是本地 DSH 工作区登记项及其空锚点目录，项目文件仍在远端。
 
 如果启动时已有同名 `bash` 工具，或缺少它所需的 DSH 服务，插件不会覆盖现有工具，而会把 `remoteBash.state` 显示为 `unavailable`；端点和路由继续工作。
 
@@ -150,6 +156,14 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 - 保存时会做完整校验。表单或接口的非法输入会返回错误，不会把无效配置带入运行态。保存设置后插件重新加载，现有会话绑定的 handle 和已保存的项目路径仍在会话事件里。
 - 正文中的「端点 handle」对应当前运行配置的 `ssh-pure:<serverId>:<endpointId>`。
 
+### 工作区绑定、目录浏览与远程工作区
+
+- **持久化位置**：选择远端并成功设置 cwd 后，若会话属于一个工作区，`ssh_pure` 在 DSH `storageDomain` 的 `ssh_pure_workspaces` 中以工作区 id 为键保存 `serverId`、`endpointId`、`cwd`、`boundAt`、`updatedAt` 与 `claimedSessionIds`。不保存文件内容，不写入远端项目。`bindingReady` / `bindingError` 与 `workspaceBindings` 可在状态接口查看。
+- **自动重连/应用的条件**：只处理该工作区里「当前没有显式宿主选择」且 `claimedSessionIds` 包含其 id，或会话创建时间不早于 `boundAt` 的会话。仍在端点 `connecting` / `disconnected` 时保留为待应用并阻止请求；同一端点恢复 `connected` 后 watchdog 自动重新应用记录中的 cwd。已在绑定前存在、未被选中的旧会话不会被改动。显式选择其他端点或切回本地优先，自动逻辑不会覆盖。
+- **解除绑定**：在标题旁切回「本地」会移除该工作区的 ssh_pure 绑定；之后新会话恢复本地默认。仅仅端点断线或插件重载不会删除绑定。远端路径不可用时该会话保持阻止而不是回退到本地，可在恢复连接后修改目录或改选其他端点。
+- **修改目录**：本地与远程会话的「修改目录」都打开 DSH 的 `directory.browser.dialog`，既可在里面浏览并选择目录，也可直接输入路径。远程列表经所选官方执行宿主在远端读取，只列目录（按名称排序，最多 500 项，超出标记 `truncated`），返回规范化 `path`、面包屑 `crumbs`、`entries` 与 `home`；没有读取文件内容或将目录镜像到本地。远程输入的路径必须是绝对 POSIX 路径；列目录只用于选择，实际选择仍由 `toolExecHosts.set` 校验。本地列表使用 DSH 自带的 `uiWorkspace.listDirectory`，最终由 `workingDirectory.set` 校验并改当前会话的本地目录。
+- **新建远程工作区**：新工作区的 `directoryFlow` 先提供本地/SSH 选择；选 SSH 后可从任何已连接端点浏览并选定现有目录。创建时为该工作区在 `$DSH_HOME/ssh-pure/workspaces/<uuid>` 建一个空的本地锚点（只供 DSH 工作区注册表识别），然后写入工作区记录与上述绑定。相同的 endpoint + cwd 重复创建会返回既有工作区。文件操作和命令仍由执行宿主在远端执行。
+
 ### 目录如何选取
 
 调用 `POST /ssh-pure/select` 或从标题旁切换端点时，在不显式传入 `cwd` 的情况下，顺序是：
@@ -157,9 +171,9 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 1. **当前选择**：若当前已在这台服务器的某个端点上，保留当前 cwd（同服务器切换地址时最常见）。
 2. **会话记忆**：从该会话的 `workspace-root/change` 事件中，找到最近一次属于该服务器的合法绝对路径。这一步只读会话事件。
 3. **服务器默认值**：`server.defaultCwd`；若它不可用，则尝试探测到的远端 home。
-4. 若推断的目录已不存在，宿主会拒绝该选择，随后插件尝试以默认目录/远端 home 作为后备；仍失败则返回错误，原选择不变，可在标题旁显式填写存在的目录。
+4. 若推断的目录已不存在，宿主会拒绝该选择，随后插件尝试以默认目录/远端 home 作为后备；仍失败则返回错误，原选择不变，可在标题旁输入存在的目录。
 
-`修改路径` 提交的 `cwd` 是显式的第 0 优先级，必须不以空白开头、以 `/` 开头、无控制字符、长度不超过 4096；实际路径存在性与「是否为目录」由官方 `toolExecHosts.set` 在远端验证。此插件**不读取**第三方旧插件的镜像元数据、本地镜像文件或本地项目内容来猜测远程路径。文件内容、命令和其他受执行宿主路由的工具操作都在所选的远端官方 SSH 宿主上执行。
+`POST /ssh-pure/select` 提交的 `cwd` 是显式的第 0 优先级，必须不以空白开头、以 `/` 开头、无控制字符、长度不超过 4096；实际路径存在性与「是否为目录」由官方 `toolExecHosts.set` 在远端验证。本地目录修改则只对当前未绑定远端宿主的会话可用，由 DSH 的 `workingDirectory.set` 校验后更新该会话的本地工作目录。此插件**不读取**第三方旧插件的镜像元数据、本地镜像文件或本地项目内容来猜测远程路径。文件内容、命令和其他受执行宿主路由的工具操作都在所选的远端官方 SSH 宿主上执行。
 
 ## 状态接口与排查
 
@@ -167,9 +181,12 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 
 | 路由 | 用途 |
 |---|---|
-| `GET /ssh-pure/status` | 返回 `ok`、`plugin`、`version`、`config`、`configError`、`endpoints`、`sessions`、`blockedSteps`、`contextTools`（六个上下文工具的宿主兼容状态）、`remoteBash`（官方 bash 工具的注册与错误状态）。`endpoints` 含 `handle`、`phase`（`connecting` / `connected` / `disconnected`）、`address`、`lastAttemptAt`、`lastProbeAt`、`lastOkAt`、`lastError`、`remoteHome`、`consecutiveFailures` 等。`sessions` 只列出选择 `ssh-pure:...`（或旧内部 handle）的已存在会话：`handle`、`cwd`、`blocked`、`reason`、`phase`、`address` 等。 |
+| `GET /ssh-pure/status` | 返回 `ok`、`plugin`、`version`、`config`、`configError`、`endpoints`、`sessions`、`blockedSteps`、`contextTools`、`remoteBash`，以及 `bindingReady`、`bindingError`、`workspaceBindings`（工作区 id、标题/锚点路径、`handle`、`cwd`、`claimedSessionIds`、`phase`/`connected` 等）。`endpoints` 含 `handle`、`phase`（`connecting` / `connected` / `disconnected`）、`address`、`lastAttemptAt`、`lastProbeAt`、`lastOkAt`、`lastError`、`remoteHome`、`consecutiveFailures` 等。`sessions` 列出选择 `ssh-pure:...`（或旧内部 handle）的会话及等待自动绑定的会话：`handle`、`cwd`、`blocked`、`reason`、`phase`、`address`；待应用的 `workspaceBinding` 为 `true` 并带 `workspaceId`、`autoError`。 |
 | `POST /ssh-pure/config` | 请求体 `{ "config": { ... } }`（也接受直接配置对象）。经 `configEditor.edit` 规范化并保存到当前 profile，成功后重载插件；错误以 JSON 返回。 |
-| `POST /ssh-pure/select` | 请求体 `{ "sessionId": "...", "endpoint": "<handle>" | null, "cwd": "/abs/path" }`。`endpoint: null` 切回本地；远程 handle 必须存在且 `connected`。返回实际 `selection` 及 `cwdSource`（`requested`、`current`、`remembered`、`default` 或 `default-fallback`）。 |
+| `POST /ssh-pure/select` | 请求体 `{ "sessionId": "...", "endpoint": "<handle>" | null, "cwd": "/abs/path" }`。`endpoint: null` 切回本地并解除该工作区绑定；远程 handle 必须存在且 `connected`。返回实际 `selection`、`cwdSource`（`requested`、`current`、`remembered`、`default` 或 `default-fallback`）、`workspaceBinding` 与 `bindingWarning`。 |
+| `POST /ssh-pure/local-directory` | 仅本地会话：请求体 `{ "sessionId": "...", "path": "C:/work/project" }`。要求会话存在、当前选择为本地且无待应用的远端绑定；通过当前 DSH 的 `workingDirectory.set` 校验并修改该会话的本地工作目录，返回规范化的 `cwd`。已绑定远端的会话返回 409，需先切回本地。 |
+| `POST /ssh-pure/browse` | 请求体 `{ "endpoint": "<handle>", "path": "/abs/optional/path" }`；省略 path 时从远端 home 或默认目录开始。要求端点已连接，路径为绝对 POSIX 路径。只读返回规范路径、面包屑和目录条目，详见上节「修改目录」。 |
+| `POST /ssh-pure/workspaces/remote` | 请求体 `{ "endpoint": "<handle>", "cwd": "/existing/remote/dir", "title": "可选标题" }`。登记已存在的远端目录为 DSH 工作区并保存绑定；相同 endpoint + cwd 返回既有工作区。不会在远端创建目录。 |
 
 排查时的建议顺序：看 `endpoints[].phase` 和 `lastError`（首次拉取连接失败、SSH 认证、主机指纹或远端 Node 问题都会出现在这里）；看 `sessions` 里目标会话的 `blocked` / `reason`；再确认设置的 `target`、SSH 密钥与 `known_hosts`、`hostKey`、`node`。若保存了无效配置，`configError` 会显示错误，运行态会回退到安全默认配置并清除所有远程端点。
 
@@ -177,7 +194,7 @@ DSH 的添加插件对话框支持 Git 地址。发布到 GitHub 后，也可以
 
 ### DSH 运行时兼容边界
 
-`ssh_pure` 只使用 DSH 0.3.x 的宿主服务与客户端服务（`execHosts`、`toolExecHosts`、`agents`、`sessions`、`tools`、`configEditor`，以及 client 的 slot/projection/locale/conversation block API）。它还在运行时加载当前 DSH 安装自带的官方 `@deepseek-ai/dsh-exec-host-ssh` 与 `@deepseek-ai/dsh-tool-bash`。它**不修改 DSH 安装文件**，也不内置或拷贝 DSH 的官方源代码。其自身主机端和 Web 客户端代码都在本仓库中。DSH 的这些内部 API 不是稳定的跨版本公开契约；`package.json` 将 `engines.dsh` 限定在 `>=0.3.0-rc.3 <0.4.0`，但同一小版本序列内升级后仍建议先回归验证。
+`ssh_pure` 只使用 DSH 0.3.x 的宿主服务与客户端服务（`execHosts`、`toolExecHosts`、`agents`、`sessions`、`tools`、`configEditor`，以及 client 的 slot/projection/locale/conversation block API 与 `uiWorkspace.listDirectory`）。它还在运行时加载当前 DSH 安装自带的官方 `@deepseek-ai/dsh-exec-host-ssh` 与 `@deepseek-ai/dsh-tool-bash`。它**不修改 DSH 安装文件**，也不内置或拷贝 DSH 的官方源代码。其自身主机端和 Web 客户端代码都在本仓库中。DSH 的这些内部 API 不是稳定的跨版本公开契约；`package.json` 将 `engines.dsh` 限定在 `>=0.3.0-rc.3 <0.4.0`，但同一小版本序列内升级后仍建议先回归验证。
 
 `cordis.patch.yml` 只插入三个条目：`@deepseek-ai/dsh-exec-host`（`connectTimeoutMs: 85000`）、`@deepseek-ai/dsh-tool-exec-host`（`style: switch`、`allowHostSwitch: false`，模型没有换宿主工具）和 `ssh_pure`。SSH 协议本身由 DSH 自带的官方 `dsh-exec-host-ssh` 提供；插件在运行时按配置为每个端点加载一个官方 provider 实例。SSH 登录、远端执行、远端文件访问都不由 `ssh_pure` 重新实现。它也不负责管理你的 SSH 服务器、密钥或 known_hosts。
 
@@ -216,8 +233,8 @@ DSH 的 `pwsh` 是本地专用工具；在 SSH 会话里直接调用时会被 DS
 
 | 路径 | 作用 |
 |---|---|
-| `index.js` | DSH 宿主插件：配置规范化、每端点官方 provider 与 watchdog、按会话守卫、V8 wire 兼容层、官方 bash 工具加载与本地调用守卫、状态/配置/选择 HTTP 路由。 |
-| `client.js` | Web 客户端：设置 section、会话标题旁选择器/修改路径、按会话阻塞提示、SSH 文件夹图标。 |
+| `index.js` | DSH 宿主插件：配置规范化、每端点官方 provider 与 watchdog、按会话守卫、V8 wire 兼容层、官方 bash 工具加载与本地调用守卫、工作区绑定持久化、远端浏览、工作区创建、本地目录修改、状态/配置/选择 HTTP 路由。 |
+| `client.js` | Web 客户端：设置 section、会话标题旁选择器与统一的本地/远程「修改目录」入口、本地/远程新工作区目录流程、按会话阻塞提示、SSH 文件夹图标。 |
 | `cordis.patch.yml` | DSH bundle 的 patch 入口，只挂载官方执行宿主栈和 `ssh_pure`。 |
 | `package.json` | 插件清单、客户端注入声明、DSH engines 和入口导出。 |
 | `locale/zh.json`、`locale/en.json` | 插件管理器的标题与简介。完整双语界面词典在 `client.js`。 |

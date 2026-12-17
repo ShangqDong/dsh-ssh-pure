@@ -1,5 +1,40 @@
 # Changelog
 
+## 2.6.0 — 2026-12-17 — 统一「修改目录」，支持本地会话
+
+### 新增与修改
+
+- **一个按钮，同时覆盖浏览与手输**：会话标题旁原来仅用于远端的「修改路径」输入控件和「浏览路径」按钮合并为一个「修改目录」按钮。它使用 DSH 的 `directory.browser.dialog`：可以浏览目录后选中，也可在同一个对话框直接输入目录路径；选择后只修改当前会话。
+- **本地会话也有修改目录**：未绑定 SSH 的本地会话同样显示「修改目录」按钮及本地工作目录。客户端使用 DSH 的 `uiWorkspace.listDirectory` 列出本地目录，提交到新路由 `POST /ssh-pure/local-directory`；宿主端经 `ctx.workingDirectory.set(agent, path)` 验证目录并修改该会话的工作目录。已绑定远程宿主、等待工作区自动绑定或没有 live agent 的会话不能走本地路径修改（409），不会影响其他会话或它们所在的宿主。
+- 远端会话仍走 `POST /ssh-pure/select`，由官方 `toolExecHosts` 验证远端目录并设置 cwd；远端目录输入仍必须是绝对 POSIX 路径。本地入口不改变路由守卫、端点选择和多 IP 切换语义。
+- 宿主 `inject` 增加 `workingDirectory`，客户端模块 inject 增加 `uiWorkspace`；`package.json` 版本与简介同步。
+
+### 验证
+
+- `node --check index.js`、`node --check client.js` 与包清单解析通过。通过现有配置接口重载真实 DSH 至 2.6.0：两端点 connected、原有三个远端会话的端点与目录未变、blockedSteps 0、remoteBash ready、六个上下文工具仍 independent。
+- HTTP 实测 `/ssh-pure/local-directory`：GET 405；不存在的会话 404；空 path 400；绑定远端的会话 409；不存在的本地目录 400。对当前本地会话选择实际存在的本地目录生效（DSH 报 workspace root changed 并中止了当时正在执行的 PTC 程序）；恢复原目录后重新检查，进程 cwd、本地选择、端点连接与阻塞计数均正常。
+- 本轮未进行浏览器界面的目视验收；客户端通过语法检查并已随插件重载，新增按钮使用 DSH 的 `directory.browser.dialog` 插槽。
+## 2.5.0 — 2026-12-17 — 工作区绑定记忆、目录浏览与远程新建
+
+### 新增
+
+- **工作区绑定记忆**：显式选择的远端工作区在 DSH `storageDomain` 的 `ssh_pure_workspaces` 表中持久化 `serverId`、`endpointId`、`cwd`、`boundAt`、`updatedAt` 与 `claimedSessionIds`（按工作区 id 索引）。端点断开时保留记录；重连后保留原端点，不自动改选其他地址或本地。工作区中新开的、没有显式宿主选择且符合资格的会话会应用这份绑定；已有而未被选中的旧会话不改动。`GET /ssh-pure/status` 新增 `bindingReady`、`bindingError`、`workspaceBindings`，并标出待应用会话。
+- **断联时手动改选**：在工作区绑定端点不可用时，可在当前会话明确选择另一个已连接端点或远端路径；只更新该会话，同一服务器切换会保留当前 cwd（显式传入 cwd 时使用传入值），之后绑定记录随选择更新。切回本地会解除该工作区的绑定。明确选择优先于自动应用。
+- **远端目录浏览**：`POST /ssh-pure/browse` 通过所选端点的官方执行宿主只读列目录，返回规范路径、面包屑、`home` 和仅包含目录的条目（最多 500 项，可标记 `truncated`）。会话标题旁的「浏览路径」使用 DSH `directory.browser.dialog`；选择目录后仍由 `toolExecHosts.set` 在远端校验并设置 cwd。
+- **新建工作区先选本地或远程**：接管 DSH 的三个 `directoryFlow` 插槽。先选择本地（进入原有 `directory.browser`）或 SSH（选择已连接端点，输入/浏览已存在的远端目录）；`POST /ssh-pure/workspaces/remote` 创建 DSH 工作区登记与 `$DSH_HOME/ssh-pure/workspaces/<uuid>` 下的空本地锚点，并保存工作区绑定。不创建远端目录；相同 endpoint + cwd 返回既有工作区。
+- **本地工作路径显示**：会话标题旁读取 DSH 的 `workingDirectory` 投影，本地会话也显示自己的当前工作路径；远程会话继续显示端点地址和远端 cwd。
+
+### 修复
+
+- 目录流程打开时如果状态晚到，现在会同步实际已连接的默认端点，浏览请求不会带空 handle。
+- 解除工作区绑定时只清理不再有待应用会话的错误记录，并移除重复的清理逻辑。
+
+### 验证
+
+- `node --check index.js`、`node --check client.js` 与包清单解析通过；在真实 DSH 重载 2.5.0 后两端点 `connected`，原有三个会话和两个工作区绑定保持不变，`blockedSteps: 0`，远程 `bash` 与六个上下文工具声明仍正常。
+- 实测远端浏览（列目录、相对路径 400、不存在目录 502）、创建两个临时远程工作区与重复检测；新会话在 0.5 秒内自动得到绑定的端点和 cwd，初始待应用时被标记阻塞。临时把 Tailscale 的 `target` 设为不可解析地址并重载后，仅绑定它的旧会话、临时会话及新待应用会话被阻塞，Linear 会话不受影响；恢复配置后自动重新应用绑定。断联期间将其中一个临时会话切到 Linear 并改到子目录成功，会话 id 不变；切回本地后绑定解除。
+- 测试用临时会话已释放，相关工作区锚点、会话日志、状态文件和远端 `/tmp` 目录均已清理；临时测试路由已移除并重载，恢复后的 `index.js` 经 SHA-256 与原版一致。
+
 ## 2.4.0 — 2026-12-17 — 远程 bash 与文档/仓库整理
 
 ### 新增与修复

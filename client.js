@@ -7,6 +7,9 @@ window.__ModuleLoader__.load({
     const STATUS_PATH = '/ssh-pure/status'
     const CONFIG_PATH = '/ssh-pure/config'
     const SELECT_PATH = '/ssh-pure/select'
+    const BROWSE_PATH = '/ssh-pure/browse'
+    const LOCAL_DIRECTORY_PATH = '/ssh-pure/local-directory'
+    const REMOTE_WORKSPACE_PATH = '/ssh-pure/workspaces/remote'
     const POLL_MS = 1000
     const FETCH_TIMEOUT_MS = 5000
     const LOCAL = '__ssh_pure_local__'
@@ -14,7 +17,7 @@ window.__ModuleLoader__.load({
     const zh = {
       'settings.nav': 'SSH Pure',
       'settings.title': 'SSH Pure 远程连接',
-      'settings.description': 'ssh_pure 只为显式绑定的会话选择执行主机。本地会话和其他执行主机不会受影响。选择远程端点后，可在会话标题旁直接修改该会话的远程工作目录。',
+      'settings.description': 'ssh_pure 只为显式绑定的会话选择执行主机。本地会话和其他执行主机不会受影响。可在会话标题旁直接修改当前会话的工作目录。',
       'settings.loading': '正在读取 ssh_pure 状态…',
       'settings.pollError': '状态刷新失败：{error}。界面保留上一次有效的状态。',
       'settings.configError': '当前 ssh_pure 配置无效，运行时已回退到默认配置：{error}',
@@ -28,7 +31,7 @@ window.__ModuleLoader__.load({
       'settings.reconnectTimeoutMs': '重连尝试超时',
       'settings.registrationWaitMs': '等待执行主机注册',
       'settings.servers': '服务器与端点',
-      'settings.serversNote': '同一服务器可配置多个可连接的地址。为会话切换地址时会保留同一会话；同一服务器的端点间切换保留当前工作目录。会话标题旁的「修改路径」只修改当前会话的项目目录；这里的默认远程工作目录只是没有历史项目目录时的初始值。',
+      'settings.serversNote': '同一服务器可配置多个可连接的地址。为会话切换地址时会保留同一会话；同一服务器的端点间切换保留当前工作目录。会话标题旁的「修改目录」只修改当前会话的工作目录（本地或远程）；这里的默认远程工作目录只是没有历史项目目录时的初始值。',
       'settings.emptyServers': '还没有配置服务器。保存时会关闭所有 ssh_pure 远程执行。',
       'settings.addServer': '添加服务器',
       'settings.removeServer': '删除服务器',
@@ -76,16 +79,32 @@ window.__ModuleLoader__.load({
       'header.failed': '切换失败',
       'header.unavailable': '未连接',
       'header.connecting': '连接中',
-      'header.editPath': '修改路径',
-      'header.editPathHint': '修改此会话的远程工作目录（不影响本地路径和其他会话）',
-      'header.pathLabel': '远程工作目录路径',
-      'header.pathPlaceholder': '/home/user/project',
-      'header.pathRequired': '请输入远程目录路径',
-      'header.pathAbsolute': '路径必须是以 / 开头的绝对路径',
-      'header.savePath': '保存',
-      'header.cancelPath': '取消',
-      'header.savingPath': '保存中…',
-      'header.pathFailed': '路径保存失败',
+      'header.changeDirectory': '修改目录',
+      'header.changeDirectoryHint': '浏览并选择目录，或直接输入目录路径；只修改当前会话',
+      'header.pathRequired': '请输入目录路径',
+      'header.pathAbsolute': '远程目录必须是以 / 开头的绝对路径',
+      'header.pathFailed': '目录修改失败',
+      'directoryFlow.title': '新建工作区',
+      'directoryFlow.subtitle': '选择本地目录，或直接连接一个 SSH 远程目录。',
+      'directoryFlow.chooseLocal': '本地目录',
+      'directoryFlow.chooseLocalHint': '使用这台电脑上的文件夹',
+      'directoryFlow.chooseRemote': 'SSH 远程目录',
+      'directoryFlow.chooseRemoteHint': '直接打开已连接服务器上的文件夹，会话只在该服务器执行',
+      'directoryFlow.cancel': '取消',
+      'directoryFlow.remoteTitle': '新建 SSH 远程工作区',
+      'directoryFlow.remoteNote': '选择已连接的端点和远程路径。这个文件夹会记住端点和路径，下次打开时自动恢复连接。',
+      'directoryFlow.endpoint': 'SSH 端点',
+      'directoryFlow.noConnected': '当前没有已连接的 SSH 端点。请先在 SSH Pure 设置中配置端点并等待连接。',
+      'directoryFlow.path': '远程工作目录',
+      'directoryFlow.pathPlaceholder': '/home/user/project',
+      'directoryFlow.pathRequired': '请输入以 / 开头的远程绝对路径',
+      'directoryFlow.browse': '浏览远程目录…',
+      'directoryFlow.create': '创建远程工作区',
+      'directoryFlow.creating': '正在创建…',
+      'directoryFlow.back': '返回选择',
+      'directoryFlow.chooseEndpoint': '请选择已连接的 SSH 端点',
+      'directoryFlow.failed': '创建远程工作区失败：{error}',
+      'block.applying': 'ssh_pure：正在恢复这个文件夹记住的 SSH 位置，完成前不能发送消息。可在会话标题旁重新选择端点或路径。',
       'block.connecting': 'ssh_pure：这个会话绑定的 SSH 端点正在连接，暂时不能发送消息。',
       'block.disconnected': 'ssh_pure：这个会话绑定的 SSH 端点已断开，仅此会话已中断；重连前不能发送消息。',
       'block.stale': 'ssh_pure：这个会话绑定的 ssh_pure 端点已失效，请重新选择端点或切回本地。',
@@ -95,7 +114,7 @@ window.__ModuleLoader__.load({
     const en = {
       'settings.nav': 'SSH Pure',
       'settings.title': 'SSH Pure remote connections',
-      'settings.description': 'ssh_pure changes the execution host only for sessions you explicitly bind. Local sessions and other execution hosts are unaffected. After choosing a remote endpoint, edit that session’s remote working directory beside the session title.',
+      'settings.description': 'ssh_pure changes the execution host only for sessions you explicitly bind. Local sessions and other execution hosts are unaffected. Use the control beside the session title to change that session’s working directory, local or remote.',
       'settings.loading': 'Reading ssh_pure status…',
       'settings.pollError': 'Status refresh failed: {error}. The last valid state is kept.',
       'settings.configError': 'The current ssh_pure configuration is invalid; the runtime fell back to defaults: {error}',
@@ -109,7 +128,7 @@ window.__ModuleLoader__.load({
       'settings.reconnectTimeoutMs': 'Reconnect attempt timeout',
       'settings.registrationWaitMs': 'Exec-host registration wait',
       'settings.servers': 'Servers and endpoints',
-      'settings.serversNote': 'A server can have several reachable addresses. Switching an address keeps the same session; switching between endpoints of one server keeps the current working directory. “Edit path” beside the session title changes only this session’s project directory; the default remote directory here is only the initial fallback when no prior project directory is known.',
+      'settings.serversNote': 'A server can have several reachable addresses. Switching an address keeps the same session; switching between endpoints of one server keeps the current working directory. “Change directory” beside the session title changes only this session’s working directory, local or remote; the default remote directory here is only the initial fallback when no prior project directory is known.',
       'settings.emptyServers': 'No servers are configured. Saving with no servers disables all ssh_pure remote execution.',
       'settings.addServer': 'Add server',
       'settings.removeServer': 'Remove server',
@@ -157,16 +176,32 @@ window.__ModuleLoader__.load({
       'header.failed': 'Switch failed',
       'header.unavailable': 'not connected',
       'header.connecting': 'connecting',
-      'header.editPath': 'Edit path',
-      'header.editPathHint': 'Change this session’s remote working directory (local path and other sessions are unaffected)',
-      'header.pathLabel': 'Remote working directory path',
-      'header.pathPlaceholder': '/home/user/project',
-      'header.pathRequired': 'Enter a remote directory path',
-      'header.pathAbsolute': 'The path must be absolute and start with /',
-      'header.savePath': 'Save',
-      'header.cancelPath': 'Cancel',
-      'header.savingPath': 'Saving…',
-      'header.pathFailed': 'Could not save path',
+      'header.changeDirectory': 'Change directory',
+      'header.changeDirectoryHint': 'Browse for a folder or enter a directory path; only this session is changed',
+      'header.pathRequired': 'Enter a directory path',
+      'header.pathAbsolute': 'Remote directories must be absolute and start with /',
+      'header.pathFailed': 'Could not change directory',
+      'directoryFlow.title': 'New workspace',
+      'directoryFlow.subtitle': 'Choose a local folder, or connect a folder on an SSH server directly.',
+      'directoryFlow.chooseLocal': 'Local folder',
+      'directoryFlow.chooseLocalHint': 'Use a folder on this computer',
+      'directoryFlow.chooseRemote': 'SSH remote folder',
+      'directoryFlow.chooseRemoteHint': 'Open a folder on a connected server and run this session only there',
+      'directoryFlow.cancel': 'Cancel',
+      'directoryFlow.remoteTitle': 'New SSH remote workspace',
+      'directoryFlow.remoteNote': 'Choose a connected endpoint and remote path. The folder remembers both and reconnects automatically next time it is opened.',
+      'directoryFlow.endpoint': 'SSH endpoint',
+      'directoryFlow.noConnected': 'No SSH endpoint is connected. Configure one in SSH Pure settings and wait for it to connect first.',
+      'directoryFlow.path': 'Remote working directory',
+      'directoryFlow.pathPlaceholder': '/home/user/project',
+      'directoryFlow.pathRequired': 'Enter an absolute remote path starting with /',
+      'directoryFlow.browse': 'Browse remote folders…',
+      'directoryFlow.create': 'Create remote workspace',
+      'directoryFlow.creating': 'Creating…',
+      'directoryFlow.back': 'Back',
+      'directoryFlow.chooseEndpoint': 'Choose a connected SSH endpoint',
+      'directoryFlow.failed': 'Could not create the remote workspace: {error}',
+      'block.applying': 'ssh_pure: restoring the SSH location remembered for this folder. Messages cannot be sent until it finishes; choose another endpoint or path beside the session title if needed.',
       'block.connecting': 'ssh_pure: the SSH endpoint bound to this session is connecting. Messages cannot be sent yet.',
       'block.disconnected': 'ssh_pure: the SSH endpoint bound to this session is disconnected. Only this session was interrupted and cannot send messages until it reconnects.',
       'block.stale': 'ssh_pure: this session is bound to an ssh_pure endpoint that no longer exists. Choose another endpoint or switch back to local.',
@@ -223,11 +258,12 @@ window.__ModuleLoader__.load({
       return prefix + number
     }
 
-    async function postJson(path, payload) {
+    async function postJson(path, payload, signal) {
       const response = await fetch(path, {
         method: 'POST', credentials: 'same-origin', cache: 'no-store',
         headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify(payload),
+        signal,
       })
       let body = null
       try { body = await response.json() } catch {}
@@ -262,15 +298,17 @@ window.__ModuleLoader__.load({
       headerRoot: { display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: 'min(560px, 52vw)', marginLeft: 4, fontSize: 12, lineHeight: 1.3 },
       headerSelect: { minWidth: 0, maxWidth: 230, height: 24, padding: '0 3px', border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 'var(--dsw-radius-md)', background: 'var(--dsw-alias-settings-card-fill)', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: 12 },
       headerPath: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-tertiary)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 },
-      headerPathEditor: { display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 },
-      headerPathInput: { width: 'clamp(120px, 18vw, 280px)', minWidth: 80, height: 24, boxSizing: 'border-box', padding: '0 6px', border: '1px solid var(--dsw-alias-border-l2)', borderRadius: 'var(--dsw-radius-md)', background: 'var(--dsw-alias-settings-card-fill)', color: 'var(--dsw-alias-label-primary)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 },
       headerError: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 11 },
+      dialogBackdrop: { position: 'fixed', inset: 0, zIndex: 10000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, background: 'color-mix(in srgb, var(--dsw-alias-label-primary) 24%, transparent)' },
+      dialogCard: { width: 'min(520px, calc(100vw - 32px))', maxHeight: 'calc(100vh - 48px)', overflow: 'auto', boxSizing: 'border-box', display: 'flex', flexDirection: 'column', gap: 12, padding: 18, border: '1px solid var(--dsw-alias-settings-card-stroke)', borderRadius: 'var(--dsw-radius-xl)', background: 'var(--dsw-alias-settings-card-fill)', color: 'var(--dsw-alias-label-primary)' },
+      choiceButton: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4, padding: 12, textAlign: 'left', width: '100%', boxSizing: 'border-box' },
+      dialogActions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, minWidth: 0 },
     }
 
     const numericKeys = ['heartbeatMs', 'probeTimeoutMs', 'failureLimit', 'retryMs', 'initialTimeoutMs', 'reconnectTimeoutMs', 'registrationWaitMs']
 
     return {
-      inject: ['locale', 'sessions', 'slots'],
+      inject: ['locale', 'sessions', 'slots', 'uiWorkspace'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ssh_pure: dictionaries')
         const t = ctx.locale.bind(NS)
@@ -372,6 +410,7 @@ window.__ModuleLoader__.load({
           if (reason === 'connecting') return t('block.connecting')
           if (reason === 'disconnected') return t('block.disconnected')
           if (reason === 'stale') return t('block.stale')
+          if (reason === 'applying') return t('block.applying')
           return t('block.unknown')
         }
 
@@ -481,32 +520,36 @@ window.__ModuleLoader__.load({
           }
         }, 'ssh_pure: per-session status and message gate')
 
+
         function HeaderAction(props) {
           const sessionId = String(props.sessionId)
           const hostInfo = typeof props.useProjection === 'function' ? props.useProjection('workingDirectoryHost') : null
+          const projectedWorkingDirectory = typeof props.useProjection === 'function' ? props.useProjection('workingDirectory') : null
           const snap = useStore()
           const [busy, setBusy] = React.useState(false)
           const [error, setError] = React.useState('')
-          const [editingPath, setEditingPath] = React.useState(false)
-          const [pathDraft, setPathDraft] = React.useState('')
           const [pathBusy, setPathBusy] = React.useState(false)
           const [pathError, setPathError] = React.useState('')
+          const [browsingPath, setBrowsingPath] = React.useState(false)
           React.useEffect(() => {
-            setEditingPath(false)
-            setPathDraft('')
             setPathError('')
+            setBrowsingPath(false)
           }, [sessionId])
           const status = snap.status
           const endpoints = status && Array.isArray(status.endpoints) ? status.endpoints : []
           const sessionInfo = status && status.sessions && status.sessions[sessionId] ? status.sessions[sessionId] : null
-          const selectedHandle = hostInfo && typeof hostInfo.id === 'string' ? hostInfo.id : null
+          const pendingInfo = !hostInfo && sessionInfo && sessionInfo.workspaceBinding === true ? sessionInfo : null
+          const selectedHandle = hostInfo && typeof hostInfo.id === 'string' ? hostInfo.id : (pendingInfo && typeof pendingInfo.handle === 'string' ? pendingInfo.handle : null)
           const value = selectedHandle || LOCAL
           let selectedEndpoint = null
           for (const endpoint of endpoints) { if (endpoint.handle === value) selectedEndpoint = endpoint }
           const meta = selectedEndpoint || (sessionInfo && sessionInfo.handle === value ? sessionInfo : null)
-          const cwd = hostInfo && typeof hostInfo.cwd === 'string' ? hostInfo.cwd : ''
+          const cwd = hostInfo && typeof hostInfo.cwd === 'string' ? hostInfo.cwd : (pendingInfo && typeof pendingInfo.cwd === 'string' ? pendingInfo.cwd : '')
+          const localCwd = typeof projectedWorkingDirectory === 'string' ? projectedWorkingDirectory : ''
           const isSshPure = value.indexOf('ssh-pure:') === 0 || value === 'ssh-pure'
           const pathEditable = Boolean(hostInfo && isSshPure && selectedEndpoint && selectedEndpoint.connected === true)
+          const localEditable = !hostInfo && !pendingInfo && value === LOCAL
+          const canChangeDirectory = pathEditable || localEditable
           const options = [h('option', { key: 'local', value: LOCAL }, t('header.local'))]
           if (value !== LOCAL && !selectedEndpoint) {
             const label = isSshPure ? (!status ? t('header.unknown') : t('header.stale')) : t('header.otherHost') + ' · ' + value
@@ -527,27 +570,22 @@ window.__ModuleLoader__.load({
             if (bits.length) selectTitle += '\n' + bits.join(' · ')
           }
           if (error) selectTitle += '\n' + error
-          const closePathEditor = () => {
-            setEditingPath(false)
-            setPathDraft('')
-            setPathError('')
-          }
-          const startEditPath = () => {
-            setPathDraft(cwd)
-            setPathError('')
+          const openDirectory = () => {
             setError('')
-            setEditingPath(true)
+            setPathError('')
+            setBrowsingPath(true)
           }
-          const savePath = async () => {
-            if (pathBusy || busy || !pathEditable) return
-            const nextPath = pathDraft.trim()
+          const savePath = async (overridePath) => {
+            if (pathBusy || busy || !canChangeDirectory) return
+            const nextPath = String(typeof overridePath === 'string' ? overridePath : '').trim()
             if (!nextPath) { setPathError(t('header.pathRequired')); return }
-            if (nextPath.charAt(0) !== '/') { setPathError(t('header.pathAbsolute')); return }
+            if (pathEditable && nextPath.charAt(0) !== '/') { setPathError(t('header.pathAbsolute')); return }
             setPathBusy(true)
             setPathError('')
             try {
-              await postJson(SELECT_PATH, { sessionId, endpoint: value, cwd: nextPath })
-              closePathEditor()
+              if (pathEditable) await postJson(SELECT_PATH, { sessionId, endpoint: value, cwd: nextPath })
+              else await postJson(LOCAL_DIRECTORY_PATH, { sessionId, path: nextPath })
+              setBrowsingPath(false)
               refresh()
             } catch (cause) {
               setPathError(errorMessage(cause))
@@ -555,10 +593,16 @@ window.__ModuleLoader__.load({
               setPathBusy(false)
             }
           }
+          const listRemoteDirectory = React.useCallback((path, signal) => {
+            const payload = path ? { endpoint: value, path } : { endpoint: value }
+            return postJson(BROWSE_PATH, payload, signal).then((body) => body.listing)
+          }, [value])
+          const listLocalDirectory = React.useCallback((path, signal) => ctx.uiWorkspace.listDirectory(path, signal), [])
           const handleChange = async (event) => {
             const next = event.target.value
             if (next === value) return
-            closePathEditor()
+            setBrowsingPath(false)
+            setPathError('')
             setBusy(true)
             setError('')
             try {
@@ -571,33 +615,33 @@ window.__ModuleLoader__.load({
             }
           }
           let pathControl = null
-          if (hostInfo) {
-            if (editingPath && pathEditable) {
-              pathControl = h('span', { style: ui.headerPathEditor, role: 'group', 'aria-label': t('header.editPathHint') },
-                h('input', {
-                  type: 'text', value: pathDraft, style: ui.headerPathInput, disabled: pathBusy,
-                  'aria-label': t('header.pathLabel'), placeholder: t('header.pathPlaceholder'), title: t('header.editPathHint'),
-                  'aria-busy': pathBusy ? 'true' : undefined,
-                  onChange: (event) => setPathDraft(event.target.value),
-                  onKeyDown: (event) => {
-                    if (event.key === 'Enter') { event.preventDefault(); savePath() }
-                    else if (event.key === 'Escape') { event.preventDefault(); closePathEditor() }
-                  },
-                }),
-                h('button', { type: 'button', disabled: pathBusy || busy, onClick: savePath, title: t('header.editPathHint'), style: { ...ui.smallButton, flexShrink: 0, whiteSpace: 'nowrap' } }, pathBusy ? t('header.savingPath') : t('header.savePath')),
-                h('button', { type: 'button', disabled: pathBusy, onClick: closePathEditor, style: { ...ui.smallButton, flexShrink: 0, whiteSpace: 'nowrap' } }, t('header.cancelPath'))
-              )
-            } else {
-              pathControl = h(React.Fragment, null,
-                h('span', { key: 'path', style: ui.headerPath, title: cwd }, cwd),
-                pathEditable ? h('button', {
-                  key: 'edit', type: 'button', 'data-ssh-pure-edit-path': 'true', onClick: startEditPath,
-                  disabled: busy || pathBusy, title: t('header.editPathHint'), 'aria-label': t('header.editPath') + ' · ' + t('header.editPathHint'),
-                  style: { ...ui.smallButton, flexShrink: 0, whiteSpace: 'nowrap' },
-                }, t('header.editPath')) : null
-              )
-            }
+          if (hostInfo || pendingInfo) {
+            pathControl = h(React.Fragment, null,
+              h('span', { key: 'path', style: ui.headerPath, title: cwd }, cwd),
+              pathEditable ? h('button', {
+                key: 'directory', type: 'button', 'data-ssh-pure-change-directory': 'true', onClick: openDirectory,
+                disabled: busy || pathBusy, title: t('header.changeDirectoryHint'), 'aria-label': t('header.changeDirectory') + ' · ' + t('header.changeDirectoryHint'),
+                style: { ...ui.smallButton, flexShrink: 0, whiteSpace: 'nowrap' },
+              }, t('header.changeDirectory')) : null
+            )
+          } else if (localEditable) {
+            pathControl = h(React.Fragment, null,
+              localCwd ? h('span', { key: 'localPath', 'data-ssh-pure-local-path': 'true', style: ui.headerPath, title: localCwd }, localCwd) : null,
+              h('button', {
+                key: 'directory', type: 'button', 'data-ssh-pure-change-directory': 'true', onClick: openDirectory,
+                disabled: busy || pathBusy, title: t('header.changeDirectoryHint'), 'aria-label': t('header.changeDirectory') + ' · ' + t('header.changeDirectoryHint'),
+                style: { ...ui.smallButton, flexShrink: 0, whiteSpace: 'nowrap' },
+              }, t('header.changeDirectory'))
+            )
+          } else if (localCwd) {
+            pathControl = h('span', { key: 'localPath', 'data-ssh-pure-local-path': 'true', style: ui.headerPath, title: localCwd }, localCwd)
           }
+          const directoryDialog = browsingPath && canChangeDirectory && typeof props.renderFactorySlot === 'function' ? props.renderFactorySlot('directory.browser.dialog', {
+            open: true, busy: busy || pathBusy,
+            listDirectory: pathEditable ? listRemoteDirectory : listLocalDirectory,
+            onOpen: (pickedPath) => { setBrowsingPath(false); void savePath(pickedPath) },
+            onClose: () => setBrowsingPath(false),
+          }) : null
           return h('div', { style: ui.headerRoot, 'data-ssh-pure-session': sessionId },
             h('select', {
               'aria-label': t('header.select'), 'aria-busy': busy ? 'true' : undefined, title: selectTitle,
@@ -606,7 +650,8 @@ window.__ModuleLoader__.load({
             pathControl,
             busy && !hostInfo ? h('span', { style: ui.muted }, t('header.busy')) : null,
             error ? h('span', { style: ui.headerError, title: error, role: 'status' }, t('header.failed') + ': ' + error) : null,
-            pathError ? h('span', { style: ui.headerError, title: pathError, role: 'status' }, t('header.pathFailed') + ': ' + pathError) : null
+            pathError ? h('span', { style: ui.headerError, title: pathError, role: 'status' }, t('header.pathFailed') + ': ' + pathError) : null,
+            directoryDialog
           )
         }
 
@@ -772,6 +817,178 @@ window.__ModuleLoader__.load({
               )
             )
           )
+        }
+
+        const directoryFlowHoles = ['conversation.hero.workspace.directoryFlow', 'sidebar.workspaces.directoryFlow', 'workspace.picker.directoryFlow']
+
+        function DirectoryFlow(props) {
+          const open = props.open === true
+          const busy = props.busy === true
+          const snap = useStore()
+          const status = snap.status
+          const endpoints = status && Array.isArray(status.endpoints) ? status.endpoints : []
+          const connected = endpoints.filter((endpoint) => endpoint.connected === true)
+          const [mode, setMode] = React.useState('choice')
+          const [endpoint, setEndpoint] = React.useState('')
+          const [cwd, setCwd] = React.useState('')
+          const [working, setWorking] = React.useState(false)
+          const [error, setError] = React.useState('')
+          let selectedEndpoint = null
+          for (const item of connected) { if (item.handle === endpoint) selectedEndpoint = item }
+          if (!selectedEndpoint && connected.length > 0) selectedEndpoint = connected[0]
+          const wasOpenRef = React.useRef(false)
+          const workingRef = React.useRef(false)
+          const generationRef = React.useRef(0)
+          const mountedRef = React.useRef(true)
+
+          React.useEffect(() => {
+            mountedRef.current = true
+            return () => { mountedRef.current = false }
+          }, [])
+
+          React.useEffect(() => {
+            if (open && !wasOpenRef.current) {
+              const first = connected[0] || null
+              generationRef.current += 1
+              workingRef.current = false
+              setWorking(false)
+              setError('')
+              setMode('choice')
+              setEndpoint(first ? first.handle : '')
+              setCwd(first ? (first.defaultCwd || first.remoteHome || '') : '')
+            }
+            wasOpenRef.current = open
+          }, [open])
+
+          React.useEffect(() => {
+            if (!open || mode !== 'remote' || !selectedEndpoint) return
+            if (endpoint === selectedEndpoint.handle) return
+            setEndpoint(selectedEndpoint.handle)
+            setCwd(selectedEndpoint.defaultCwd || selectedEndpoint.remoteHome || '')
+          }, [open, mode, endpoint, selectedEndpoint ? selectedEndpoint.handle : ''])
+
+          if (!open) return null
+
+          if (mode === 'local') {
+            return props.renderFactorySlot('directory.browser', {
+              open: true, busy, onPicked: props.onPicked, onCancel: props.onCancel, onError: props.onError,
+            })
+          }
+
+          if (mode === 'browse') {
+            return props.renderFactorySlot('directory.browser.dialog', {
+              open: true, busy: busy || working,
+              listDirectory: (path, signal) => {
+                const activeEndpoint = selectedEndpoint ? selectedEndpoint.handle : endpoint
+                if (!activeEndpoint) return Promise.reject(new Error(t('directoryFlow.chooseEndpoint')))
+                const payload = path ? { endpoint: activeEndpoint, path } : { endpoint: activeEndpoint }
+                return postJson(BROWSE_PATH, payload, signal).then((body) => body.listing)
+              },
+              onOpen: (pickedPath) => { setCwd(pickedPath); setError(''); setMode('remote') },
+              onClose: () => { setError(''); setMode('remote') },
+            })
+          }
+
+          if (mode === 'choice') {
+            const unavailable = busy || working
+            return h('div', { style: ui.dialogBackdrop, role: 'dialog', 'aria-modal': 'true', 'aria-label': t('directoryFlow.title') },
+              h('div', { style: ui.dialogCard },
+                h('div', null, h('h2', { style: ui.h2 }, t('directoryFlow.title')), h('p', { style: ui.p }, t('directoryFlow.subtitle'))),
+                h('button', {
+                  type: 'button', disabled: unavailable, style: { ...ui.button, ...ui.choiceButton },
+                  onClick: () => { setError(''); setMode('local') },
+                }, h('strong', null, t('directoryFlow.chooseLocal')), h('span', { style: ui.muted }, t('directoryFlow.chooseLocalHint'))),
+                h('button', {
+                  type: 'button', disabled: unavailable, style: { ...ui.button, ...ui.choiceButton },
+                  onClick: () => { setError(''); setMode('remote') },
+                }, h('strong', null, t('directoryFlow.chooseRemote')), h('span', { style: ui.muted }, t('directoryFlow.chooseRemoteHint'))),
+                error ? h('div', { style: ui.errorLine, role: 'alert' }, error) : null,
+                h('div', { style: ui.dialogActions },
+                  h('button', { type: 'button', style: ui.button, disabled: working, onClick: props.onCancel }, t('directoryFlow.cancel'))
+                )
+              )
+            )
+          }
+
+          const endpointOptions = endpoints.map((item) => {
+            let label = (item.label || item.endpointId) + ' · ' + (item.address || item.target || '')
+            if (item.serverName) label = item.serverName + ' · ' + label
+            if (item.connected !== true) label += ' · ' + phaseLabel(item.phase)
+            return h('option', { key: item.handle, value: item.handle, disabled: item.connected !== true }, label)
+          })
+          if (!endpointOptions.length && selectedEndpoint) endpointOptions.push(h('option', { key: selectedEndpoint.handle, value: selectedEndpoint.handle }, selectedEndpoint.label || selectedEndpoint.handle))
+
+          const changeEndpoint = (event) => {
+            const next = event.target.value
+            let nextEndpoint = null
+            for (const item of endpoints) { if (item.handle === next) nextEndpoint = item }
+            setEndpoint(next)
+            setCwd(nextEndpoint ? (nextEndpoint.defaultCwd || nextEndpoint.remoteHome || '') : '')
+            setError('')
+          }
+
+          const createRemoteWorkspace = async () => {
+            if (workingRef.current || busy) return
+            if (!selectedEndpoint) { setError(t('directoryFlow.chooseEndpoint')); return }
+            const path = cwd.trim()
+            if (!path || path.charAt(0) !== '/') { setError(t('directoryFlow.pathRequired')); return }
+            const requestGeneration = generationRef.current
+            workingRef.current = true
+            setWorking(true)
+            setError('')
+            try {
+              const result = await postJson(REMOTE_WORKSPACE_PATH, { endpoint: selectedEndpoint.handle, cwd: path })
+              if (!mountedRef.current || requestGeneration !== generationRef.current) return
+              props.onPicked(result.workspace.path)
+            } catch (cause) {
+              if (!mountedRef.current || requestGeneration !== generationRef.current) return
+              workingRef.current = false
+              setWorking(false)
+              setError(fmt(t('directoryFlow.failed'), { error: errorMessage(cause) }))
+            }
+          }
+
+          return h('div', { style: ui.dialogBackdrop, role: 'dialog', 'aria-modal': 'true', 'aria-label': t('directoryFlow.remoteTitle') },
+            h('div', { style: ui.dialogCard },
+              h('div', null, h('h2', { style: ui.h2 }, t('directoryFlow.remoteTitle')), h('p', { style: ui.p }, t('directoryFlow.remoteNote'))),
+              connected.length === 0 ? h('div', { style: ui.banner, role: 'status' }, t('directoryFlow.noConnected')) : null,
+              h('label', { style: ui.field },
+                h('span', { style: ui.label }, t('directoryFlow.endpoint')),
+                h('select', {
+                  value: selectedEndpoint ? selectedEndpoint.handle : '', disabled: busy || working || connected.length === 0,
+                  onChange: changeEndpoint, style: ui.input,
+                }, endpointOptions)
+              ),
+              h('label', { style: ui.field },
+                h('span', { style: ui.label }, t('directoryFlow.path')),
+                h('input', {
+                  type: 'text', value: cwd, placeholder: t('directoryFlow.pathPlaceholder'), disabled: busy || working,
+                  spellCheck: false, autoComplete: 'off', style: { ...ui.input, ...ui.mono },
+                  onChange: (event) => { setCwd(event.target.value); setError('') },
+                  onKeyDown: (event) => {
+                    if (event.key === 'Enter') { event.preventDefault(); void createRemoteWorkspace() }
+                  },
+                })
+              ),
+              error ? h('div', { style: ui.errorLine, role: 'alert' }, error) : null,
+              h('div', { style: ui.dialogActions },
+                h('button', {
+                  type: 'button', style: ui.button, disabled: busy || working || !selectedEndpoint,
+                  onClick: () => { setError(''); setMode('browse') },
+                }, t('directoryFlow.browse')),
+                h('button', {
+                  type: 'button', style: ui.button, disabled: busy || working,
+                  onClick: () => { setError(''); setMode('choice') },
+                }, t('directoryFlow.back')),
+                h('button', { type: 'button', style: { ...ui.button, ...ui.primary }, disabled: busy || working || !selectedEndpoint || !cwd.trim(), onClick: () => { void createRemoteWorkspace() } }, working ? t('directoryFlow.creating') : t('directoryFlow.create')),
+                h('button', { type: 'button', style: ui.button, disabled: busy || working, onClick: props.onCancel }, t('directoryFlow.cancel'))
+              )
+            )
+          )
+        }
+
+        for (const hole of directoryFlowHoles) {
+          ctx.slots.inject(hole, () => ctx.slots.register({ name: hole, priority: -100 }, DirectoryFlow))
         }
 
         ctx.slots.inject('settings.section', () => ctx.slots.register({
