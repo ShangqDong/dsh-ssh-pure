@@ -1,11 +1,11 @@
 {
   "name": "ssh_pure",
-  "version": "2.6.0",
+  "version": "2.9.0",
   "private": true,
   "type": "module",
   "license": "MIT",
   "author": "ssh_pure contributors",
-  "description": "Vibe-coded DSH 0.3.x plugin for explicit per-session SSH execution, multiple endpoints per server, remembered per-workspace bindings, remote directory browsing and workspace creation, a unified local/remote change-directory dialog, context tool host compatibility, remote bash, and endpoint-isolated fail-closed safeguards.",
+  "description": "Vibe-coded DSH 0.3.x plugin for explicit per-session SSH execution, multiple endpoints per server, remembered per-workspace bindings, remote directory browsing and workspace creation, a unified local/remote change-directory dialog, workspace path changes from the workspace context menu, context tool host compatibility, remote bash, simplified Windows DPAPI-encrypted password settings, compact settings with manual endpoint retry, and endpoint-isolated fail-closed safeguards.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -43,7 +43,9 @@
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-settings",
         "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-client-ui-workspace"
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-context-menu",
+        "@deepseek-ai/dsh-client-ui-layout"
       ]
     }
   }

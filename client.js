@@ -6,10 +6,12 @@ window.__ModuleLoader__.load({
     const NS = 'ssh_pure'
     const STATUS_PATH = '/ssh-pure/status'
     const CONFIG_PATH = '/ssh-pure/config'
+    const RETRY_PATH = '/ssh-pure/retry'
     const SELECT_PATH = '/ssh-pure/select'
     const BROWSE_PATH = '/ssh-pure/browse'
     const LOCAL_DIRECTORY_PATH = '/ssh-pure/local-directory'
     const REMOTE_WORKSPACE_PATH = '/ssh-pure/workspaces/remote'
+    const WORKSPACE_DIRECTORY_PATH = '/ssh-pure/workspace-directory'
     const POLL_MS = 1000
     const FETCH_TIMEOUT_MS = 5000
     const LOCAL = '__ssh_pure_local__'
@@ -17,7 +19,7 @@ window.__ModuleLoader__.load({
     const zh = {
       'settings.nav': 'SSH Pure',
       'settings.title': 'SSH Pure 远程连接',
-      'settings.description': 'ssh_pure 只为显式绑定的会话选择执行主机。本地会话和其他执行主机不会受影响。可在会话标题旁直接修改当前会话的工作目录。',
+      "settings.description": "为每台服务器填写 IP 地址、用户名和密码。创建或选择工作区时，再决定远程目录。",
       'settings.loading': '正在读取 ssh_pure 状态…',
       'settings.pollError': '状态刷新失败：{error}。界面保留上一次有效的状态。',
       'settings.configError': '当前 ssh_pure 配置无效，运行时已回退到默认配置：{error}',
@@ -30,13 +32,13 @@ window.__ModuleLoader__.load({
       'settings.initialTimeoutMs': '首次连接超时',
       'settings.reconnectTimeoutMs': '重连尝试超时',
       'settings.registrationWaitMs': '等待执行主机注册',
-      'settings.servers': '服务器与端点',
-      'settings.serversNote': '同一服务器可配置多个可连接的地址。为会话切换地址时会保留同一会话；同一服务器的端点间切换保留当前工作目录。会话标题旁的「修改目录」只修改当前会话的工作目录（本地或远程）；这里的默认远程工作目录只是没有历史项目目录时的初始值。',
-      'settings.emptyServers': '还没有配置服务器。保存时会关闭所有 ssh_pure 远程执行。',
+      "settings.servers": "服务器",
+      "settings.serversNote": "同一台机器可以添加多个 IP 地址，它们共用这里的用户名和密码。在会话标题旁可以切换地址和目录；未绑定的本地会话不受影响。",
+      "settings.emptyServers": "还没有服务器。点击“添加服务器”，填写 IP、用户名和密码。",
       'settings.addServer': '添加服务器',
       'settings.removeServer': '删除服务器',
-      'settings.addEndpoint': '添加地址',
-      'settings.removeEndpoint': '删除此地址',
+      "settings.addEndpoint": "添加 IP",
+      "settings.removeEndpoint": "删除这个 IP",
       'settings.serverName': '显示名称',
       'settings.defaultCwd': '默认远程工作目录',
       'settings.hostKey': '主机公钥指纹（SHA256，可选）',
@@ -105,16 +107,52 @@ window.__ModuleLoader__.load({
       'directoryFlow.chooseEndpoint': '请选择已连接的 SSH 端点',
       'directoryFlow.failed': '创建远程工作区失败：{error}',
       'block.applying': 'ssh_pure：正在恢复这个文件夹记住的 SSH 位置，完成前不能发送消息。可在会话标题旁重新选择端点或路径。',
+      "workspacePath.menuLabel": "修改路径…",
+      "workspacePath.title": "修改工作区路径",
+      "workspacePath.description": "修改这个工作区在 SSH 端点上的远程目录。当前正在使用该端点的工作区会话会切换到新路径；显式绑定到其他端点或本地的会话不受影响。",
+      "workspacePath.workspace": "工作区：{title}",
+      "workspacePath.endpoint": "SSH 端点",
+      "workspacePath.newPath": "远程路径",
+      "workspacePath.pathHint": "请输入服务器上已存在的绝对路径。",
+      "workspacePath.browse": "浏览…",
+      "workspacePath.save": "保存路径",
+      "workspacePath.saving": "正在切换…",
+      "workspacePath.unavailable": "这个工作区绑定的 ssh_pure 端点已失效，或对当前路径的权限已改变。请重新加载状态后重试。",
+      "workspacePath.disconnected": "这个工作区的 SSH 端点尚未连接，重新连接后才能修改路径。",
+      "workspacePath.pathRequired": "请输入远程目录路径。",
+      "workspacePath.pathAbsolute": "远程路径必须是以 / 开头的绝对路径。",
+      "workspacePath.failed": "修改路径失败：{error}",
+      "workspacePath.saved": "工作区路径已更新（{count} 个会话）",
       'block.connecting': 'ssh_pure：这个会话绑定的 SSH 端点正在连接，暂时不能发送消息。',
       'block.disconnected': 'ssh_pure：这个会话绑定的 SSH 端点已断开，仅此会话已中断；重连前不能发送消息。',
       'block.stale': 'ssh_pure：这个会话绑定的 ssh_pure 端点已失效，请重新选择端点或切回本地。',
       'block.unknown': 'ssh_pure：这个会话绑定的 SSH 端点当前不可用，暂时不能发送消息。',
+"settings.username": "用户名",
+      "settings.password": "密码",
+      "settings.usernamePlaceholder": "例如 root",
+      "settings.passwordPlaceholder": "请输入密码",
+      "settings.passwordSavedPlaceholder": "已保存，留空保持不变",
+      "settings.passwordNote": "密码使用 Windows DPAPI 仅按当前 Windows 用户加密保存，不会回显或写入日志。",
+      "settings.legacyNote": "这是旧版连接配置。请补填用户名和密码并保存；已有的 IP 地址会保留，之后改用 IP 和密码连接。",
+      "settings.addressesHeading": "IP 地址",
+      "settings.serverTitle": "服务器 {n}",
+      "settings.endpointTitle": "IP 地址 {n}",
+      "settings.advanced": "高级选项：连接检查与超时",
+      "settings.connectionNote": "一般保持默认即可。时间单位为毫秒。连通性检查失败达到阈值后，只中断并阻止绑定了该端点的会话。",
+      'settings.retry': '重试',
+      'settings.retrying': '重试中…',
+      'settings.retryTitle': '立即重试这个 IP 的连接',
+      'settings.retryAll': '重试未连接的 IP',
+      'settings.retryAllHint': '只立即重试当前未连接的端点；不会改变任何会话的选择。',
+      'settings.retryScheduled': '已请求立即重试 {count} 个端点。',
+      'settings.retryNone': '当前没有未连接且可重试的端点。',
+      'settings.retryFailed': '重试请求失败：{error}',
     }
 
     const en = {
       'settings.nav': 'SSH Pure',
       'settings.title': 'SSH Pure remote connections',
-      'settings.description': 'ssh_pure changes the execution host only for sessions you explicitly bind. Local sessions and other execution hosts are unaffected. Use the control beside the session title to change that session’s working directory, local or remote.',
+      "settings.description": "Enter an IP address, username, and password for each machine. Choose a remote directory later when you create or select a workspace.",
       'settings.loading': 'Reading ssh_pure status…',
       'settings.pollError': 'Status refresh failed: {error}. The last valid state is kept.',
       'settings.configError': 'The current ssh_pure configuration is invalid; the runtime fell back to defaults: {error}',
@@ -127,13 +165,13 @@ window.__ModuleLoader__.load({
       'settings.initialTimeoutMs': 'First connection timeout',
       'settings.reconnectTimeoutMs': 'Reconnect attempt timeout',
       'settings.registrationWaitMs': 'Exec-host registration wait',
-      'settings.servers': 'Servers and endpoints',
-      'settings.serversNote': 'A server can have several reachable addresses. Switching an address keeps the same session; switching between endpoints of one server keeps the current working directory. “Change directory” beside the session title changes only this session’s working directory, local or remote; the default remote directory here is only the initial fallback when no prior project directory is known.',
-      'settings.emptyServers': 'No servers are configured. Saving with no servers disables all ssh_pure remote execution.',
+      "settings.servers": "Servers",
+      "settings.serversNote": "Add more than one IP address to a machine; they share this username and password. Switch address or directory beside a session title. Unbound local sessions are unaffected.",
+      "settings.emptyServers": "No servers configured. Choose Add server and enter its IP address, username, and password.",
       'settings.addServer': 'Add server',
       'settings.removeServer': 'Remove server',
-      'settings.addEndpoint': 'Add address',
-      'settings.removeEndpoint': 'Remove address',
+      "settings.addEndpoint": "Add IP",
+      "settings.removeEndpoint": "Remove this IP",
       'settings.serverName': 'Display name',
       'settings.defaultCwd': 'Default remote working directory',
       'settings.hostKey': 'Host public-key fingerprint (SHA256, optional)',
@@ -202,10 +240,46 @@ window.__ModuleLoader__.load({
       'directoryFlow.chooseEndpoint': 'Choose a connected SSH endpoint',
       'directoryFlow.failed': 'Could not create the remote workspace: {error}',
       'block.applying': 'ssh_pure: restoring the SSH location remembered for this folder. Messages cannot be sent until it finishes; choose another endpoint or path beside the session title if needed.',
+      "workspacePath.menuLabel": "Change path…",
+      "workspacePath.title": "Change workspace path",
+      "workspacePath.description": "Change the remote directory of this workspace on its SSH endpoint. Workspace sessions currently using that endpoint move to the new path; sessions explicitly bound to another endpoint or to local are unaffected.",
+      "workspacePath.workspace": "Workspace: {title}",
+      "workspacePath.endpoint": "SSH endpoint",
+      "workspacePath.newPath": "Remote path",
+      "workspacePath.pathHint": "Enter an absolute path that already exists on the server.",
+      "workspacePath.browse": "Browse…",
+      "workspacePath.save": "Save path",
+      "workspacePath.saving": "Switching…",
+      "workspacePath.unavailable": "The ssh_pure endpoint remembered by this workspace is unavailable, or access to its current path has changed. Refresh the status and try again.",
+      "workspacePath.disconnected": "The SSH endpoint of this workspace is not connected. Reconnect before changing its path.",
+      "workspacePath.pathRequired": "Enter a remote directory path.",
+      "workspacePath.pathAbsolute": "A remote path must be absolute and start with /.",
+      "workspacePath.failed": "Could not change the path: {error}",
+      "workspacePath.saved": "Workspace path updated ({count} session(s))",
       'block.connecting': 'ssh_pure: the SSH endpoint bound to this session is connecting. Messages cannot be sent yet.',
       'block.disconnected': 'ssh_pure: the SSH endpoint bound to this session is disconnected. Only this session was interrupted and cannot send messages until it reconnects.',
       'block.stale': 'ssh_pure: this session is bound to an ssh_pure endpoint that no longer exists. Choose another endpoint or switch back to local.',
       'block.unknown': 'ssh_pure: the SSH endpoint bound to this session is unavailable. Messages cannot be sent.',
+      "settings.username": "Username",
+      "settings.password": "Password",
+      "settings.usernamePlaceholder": "e.g. root",
+      "settings.passwordPlaceholder": "Enter password",
+      "settings.passwordSavedPlaceholder": "Saved — leave blank to change",
+      "settings.passwordNote": "Passwords are encrypted with Windows DPAPI for the current Windows user only. They are never displayed or written to logs.",
+      "settings.legacyNote": "This is a legacy connection configuration. Enter a username and password and save; its IP addresses are kept and authentication switches to IP with password.",
+      "settings.addressesHeading": "IP addresses",
+      "settings.serverTitle": "Server {n}",
+      "settings.endpointTitle": "IP address {n}",
+      "settings.advanced": "Advanced: connectivity checks and timeouts",
+      "settings.connectionNote": "The defaults usually work. Times are in milliseconds. After the failure threshold is reached, only sessions bound to that endpoint are interrupted and blocked.",
+      'settings.retry': 'Retry',
+      'settings.retrying': 'Retrying…',
+      'settings.retryTitle': 'Retry this IP connection now',
+      'settings.retryAll': 'Retry endpoints not connected',
+      'settings.retryAllHint': 'Immediately retry only endpoints that are currently not connected; no session selection is changed.',
+      'settings.retryScheduled': 'Immediate retry requested for {count} endpoint(s).',
+      'settings.retryNone': 'There are no disconnected endpoints available to retry.',
+      'settings.retryFailed': 'Retry request failed: {error}',
     }
 
     function fmt(text, vars) {
@@ -235,27 +309,27 @@ window.__ModuleLoader__.load({
           const endpoints = Array.isArray(server.endpoints) ? server.endpoints : []
           return {
             id: String(server.id == null ? '' : server.id),
-            name: String(server.name == null ? '' : server.name),
-            defaultCwd: String(server.defaultCwd == null ? '' : server.defaultCwd),
-            hostKey: String(server.hostKey == null ? '' : server.hostKey),
-            node: String(server.node == null ? '' : server.node),
+            username: String(server.username == null ? '' : server.username),
+            password: '',
+            passwordSet: server.passwordSet === true,
+            legacy: server.legacy === true,
             endpoints: endpoints.map(function (endpoint) {
-              return {
-                id: String(endpoint.id == null ? '' : endpoint.id),
-                label: String(endpoint.label == null ? '' : endpoint.label),
-                target: String(endpoint.target == null ? '' : endpoint.target),
-                address: String(endpoint.address == null ? '' : endpoint.address),
-              }
+              return { id: String(endpoint.id == null ? '' : endpoint.id), address: String(endpoint.address == null ? '' : endpoint.address) }
             }),
           }
         }),
       }
     }
 
-    function nextId(taken, prefix) {
-      let number = 1
-      while (taken.has(prefix + number)) number += 1
-      return prefix + number
+    function randomId(taken, prefix) {
+      let id = ''
+      do {
+        let random = null
+        try { random = globalThis.crypto && typeof globalThis.crypto.randomUUID === 'function' ? globalThis.crypto.randomUUID() : null } catch {}
+        if (!random) random = Date.now().toString(36) + Math.random().toString(36).slice(2)
+        id = prefix + random.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 16)
+      } while (!id || taken.has(id) || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id))
+      return id
     }
 
     async function postJson(path, payload, signal) {
@@ -308,7 +382,7 @@ window.__ModuleLoader__.load({
     const numericKeys = ['heartbeatMs', 'probeTimeoutMs', 'failureLimit', 'retryMs', 'initialTimeoutMs', 'reconnectTimeoutMs', 'registrationWaitMs']
 
     return {
-      inject: ['locale', 'sessions', 'slots', 'uiWorkspace'],
+      inject: ['locale', 'sessions', 'slots', 'uiWorkspace', 'contextMenus'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ssh_pure: dictionaries')
         const t = ctx.locale.bind(NS)
@@ -330,6 +404,26 @@ window.__ModuleLoader__.load({
           for (const listener of Array.from(listeners)) { try { listener() } catch {} }
         }
         const useStore = () => React.useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+
+        // The context menu closes before its action runs, so the dialog lives in
+        // an overlay slot driven by this small shared snapshot store.
+        let workspacePathDialog = null
+        const workspacePathDialogListeners = new Set()
+        const subscribeWorkspacePathDialog = (listener) => {
+          workspacePathDialogListeners.add(listener)
+          return () => workspacePathDialogListeners.delete(listener)
+        }
+        const useWorkspacePathDialog = () => React.useSyncExternalStore(
+          subscribeWorkspacePathDialog,
+          () => workspacePathDialog,
+          () => workspacePathDialog
+        )
+        const setWorkspacePathDialog = (next) => {
+          workspacePathDialog = next
+          for (const listener of Array.from(workspacePathDialogListeners)) { try { listener() } catch {} }
+        }
+        const openWorkspacePathDialog = (next) => setWorkspacePathDialog(next)
+        const closeWorkspacePathDialog = () => { if (workspacePathDialog !== null) setWorkspacePathDialog(null) }
 
         let stopped = false
         let inFlight = false
@@ -521,6 +615,127 @@ window.__ModuleLoader__.load({
         }, 'ssh_pure: per-session status and message gate')
 
 
+        function WorkspacePathDialog(props) {
+          const pending = useWorkspacePathDialog()
+          const snap = useStore()
+          const status = snap.status
+          const bindings = status && Array.isArray(status.workspaceBindings) ? status.workspaceBindings : []
+          let binding = null
+          if (pending) {
+            for (const item of bindings) if (item && String(item.workspaceId) === String(pending.workspaceId)) binding = item
+          }
+          const endpoint = binding && status && Array.isArray(status.endpoints) ? status.endpoints.find((item) => item.handle === binding.handle) : null
+          const available = !!(binding && binding.connected === true && binding.phase === 'connected' && binding.workspaceExists !== false && endpoint)
+          const [path, setPath] = React.useState('')
+          const [busy, setBusy] = React.useState(false)
+          const [browsing, setBrowsing] = React.useState(false)
+          const [error, setError] = React.useState('')
+          const busyRef = React.useRef(false)
+          busyRef.current = busy
+
+          React.useEffect(() => {
+            if (!pending) return
+            setPath(String(pending.path || ''))
+            setError('')
+            setBusy(false)
+            busyRef.current = false
+            setBrowsing(false)
+          }, [pending])
+
+          React.useEffect(() => {
+            if (!pending || browsing) return undefined
+            const handleKeyDown = (event) => { if (event.key === 'Escape' && !busyRef.current) closeWorkspacePathDialog() }
+            window.addEventListener('keydown', handleKeyDown)
+            return () => window.removeEventListener('keydown', handleKeyDown)
+          }, [pending, browsing])
+
+          const listDirectory = React.useCallback((dirPath, signal) => {
+            const handle = binding && binding.handle
+            if (!handle) return Promise.reject(new Error(t('workspacePath.unavailable')))
+            const payload = dirPath ? { endpoint: handle, path: dirPath } : { endpoint: handle }
+            return postJson(BROWSE_PATH, payload, signal).then((body) => body.listing)
+          }, [binding && binding.handle])
+
+          const applyPath = async (overridePath) => {
+            if (busyRef.current) return
+            const candidate = String(overridePath === undefined ? path : overridePath).trim()
+            if (!candidate) { setError(t('workspacePath.pathRequired')); return }
+            if (candidate.charAt(0) !== '/') { setError(t('workspacePath.pathAbsolute')); return }
+            if (!binding || !available) {
+              setError(t(binding && binding.connected !== true ? 'workspacePath.disconnected' : 'workspacePath.unavailable'))
+              return
+            }
+            busyRef.current = true
+            setBusy(true)
+            setError('')
+            try {
+              const result = await postJson(WORKSPACE_DIRECTORY_PATH, { workspaceId: binding.workspaceId, path: candidate })
+              const count = Array.isArray(result.updatedSessionIds) ? result.updatedSessionIds.length : 0
+              setPath(String(result.path || candidate))
+              setBrowsing(false)
+              busyRef.current = false
+              setBusy(false)
+              closeWorkspacePathDialog()
+              refresh()
+              try { ctx.contextMenus.notify(fmt(t('workspacePath.saved'), { count }), true) } catch {}
+            } catch (cause) {
+              busyRef.current = false
+              setBusy(false)
+              setError(fmt(t('workspacePath.failed'), { error: errorMessage(cause) }))
+            }
+          }
+
+          if (!pending) return null
+          if (browsing && available && typeof props.renderFactorySlot === 'function') {
+            return props.renderFactorySlot('directory.browser.dialog', {
+              open: true, busy,
+              listDirectory,
+              onOpen: (pickedPath) => { setBrowsing(false); setPath(pickedPath); setError(''); void applyPath(pickedPath) },
+              onClose: () => setBrowsing(false),
+            })
+          }
+          const endpointName = binding ? Array.from(new Set([binding.serverName, binding.endpointLabel, binding.address].filter(Boolean))).join(' · ') : ''
+          const missing = !binding || binding.workspaceExists === false
+          const disconnected = !available && !missing
+          const description = missing ? t('workspacePath.unavailable') : (disconnected ? t('workspacePath.disconnected') : '')
+          const blocked = busy || !available
+          return h('div', {
+            style: { ...ui.dialogBackdrop, pointerEvents: 'auto' },
+            role: 'dialog', 'aria-modal': 'true', 'aria-label': t('workspacePath.title'),
+            onClick: (event) => { if (event.target === event.currentTarget && !busy) closeWorkspacePathDialog() },
+          },
+            h('div', { style: ui.dialogCard, onClick: (event) => event.stopPropagation() },
+              h('div', null,
+                h('h2', { style: ui.h2 }, t('workspacePath.title')),
+                h('p', { style: ui.p }, t('workspacePath.description'))
+              ),
+              pending.title ? h('div', { style: ui.muted }, fmt(t('workspacePath.workspace'), { title: pending.title })) : null,
+              binding ? h('div', { style: ui.field },
+                h('span', { style: ui.label }, t('workspacePath.endpoint')),
+                h('div', { style: { ...ui.input, ...ui.mono }, title: endpointName }, endpointName || binding.handle)
+              ) : null,
+              binding ? h('label', { style: ui.field },
+                h('span', { style: ui.label }, t('workspacePath.newPath')),
+                h('input', {
+                  type: 'text', value: path, placeholder: t('directoryFlow.pathPlaceholder'),
+                  disabled: blocked, autoFocus: true, spellCheck: false, autoComplete: 'off',
+                  style: { ...ui.input, ...ui.mono },
+                  onChange: (event) => { setPath(event.target.value); setError('') },
+                  onKeyDown: (event) => { if (event.key === 'Enter') { event.preventDefault(); void applyPath() } },
+                }),
+                h('span', { style: ui.muted }, t('workspacePath.pathHint'))
+              ) : null,
+              description ? h('div', { style: ui.banner, role: 'status' }, description) : null,
+              error ? h('div', { style: ui.errorLine, role: 'alert' }, error) : null,
+              h('div', { style: ui.dialogActions },
+                h('button', { type: 'button', style: ui.button, disabled: blocked || typeof props.renderFactorySlot !== 'function', onClick: () => { setError(''); setBrowsing(true) } }, t('workspacePath.browse')),
+                h('button', { type: 'button', style: ui.button, disabled: busy, onClick: closeWorkspacePathDialog }, t('directoryFlow.cancel')),
+                h('button', { type: 'button', style: { ...ui.button, ...ui.primary }, disabled: blocked || !path.trim(), onClick: () => { void applyPath() } }, busy ? t('workspacePath.saving') : t('workspacePath.save'))
+              )
+            )
+          )
+        }
+
         function HeaderAction(props) {
           const sessionId = String(props.sessionId)
           const hostInfo = typeof props.useProjection === 'function' ? props.useProjection('workingDirectoryHost') : null
@@ -556,16 +771,15 @@ window.__ModuleLoader__.load({
             options.push(h('option', { key: 'current', value }, label))
           }
           for (const endpoint of endpoints) {
-            let label = (endpoint.label || endpoint.endpointId) + ' · ' + endpoint.address
+            let label = [endpoint.serverName, endpoint.address || endpoint.label || endpoint.endpointId].filter((part, index, all) => part && all.indexOf(part) === index).join(' · ')
+            if (endpoint.label && endpoint.label !== endpoint.address && endpoint.label !== endpoint.endpointId) label = [endpoint.serverName, endpoint.label, endpoint.address].filter((part, index, all) => part && all.indexOf(part) === index).join(' · ')
             if (endpoint.connected !== true) label += ' · ' + phaseLabel(endpoint.phase)
             options.push(h('option', { key: endpoint.handle, value: endpoint.handle, disabled: endpoint.connected !== true && endpoint.handle !== value }, label))
           }
           let selectTitle = t('header.select')
           if (meta) {
             const bits = []
-            if (meta.serverName) bits.push(meta.serverName)
-            if (meta.label || meta.endpointLabel) bits.push(meta.label || meta.endpointLabel)
-            if (meta.address) bits.push(meta.address)
+            for (const part of [meta.serverName, meta.label || meta.endpointLabel, meta.address]) if (part && bits.indexOf(part) < 0) bits.push(part)
             if (meta.phase) bits.push(phaseLabel(meta.phase))
             if (bits.length) selectTitle += '\n' + bits.join(' · ')
           }
@@ -660,11 +874,37 @@ window.__ModuleLoader__.load({
           const [draft, setDraft] = React.useState(null)
           const [dirty, setDirty] = React.useState(false)
           const [busy, setBusy] = React.useState(false)
+          const [retrying, setRetrying] = React.useState(null)
           const [feedback, setFeedback] = React.useState(null)
           const dirtyRef = React.useRef(false)
           const handledKeyRef = React.useRef(null)
           const status = snap.status
           const serverKey = status ? JSON.stringify(status.config) : ''
+          const locked = busy || retrying !== null
+
+          const compact = {
+            page: { ...ui.page, gap: 10 },
+            card: { ...ui.card, gap: 7, padding: '9px 11px' },
+            server: { ...ui.nestedCard, gap: 5, padding: '7px 9px' },
+            titleRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', gap: '3px 10px', minWidth: 0 },
+            serverRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 },
+            inlineField: { display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 },
+            inlineLabel: { ...ui.label, whiteSpace: 'nowrap', flexShrink: 0 },
+            inlineInput: { ...ui.input, padding: '4px 7px', flex: '1 1 70px', width: 'auto' },
+            endpointList: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 },
+            endpointBlock: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 },
+            endpointRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 },
+            endpointLabel: { ...ui.label, minWidth: 38, whiteSpace: 'nowrap' },
+            endpointInput: { ...ui.input, ...ui.mono, padding: '4px 7px', flex: '1 1 150px', width: 'auto' },
+            action: { ...ui.smallButton, flexShrink: 0 },
+            errorLine: { ...ui.errorLine, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingLeft: 44 },
+            advanced: { ...ui.card, gap: 6, padding: '8px 11px' },
+            timingGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(210px, 100%), 1fr))', gap: '5px 10px', minWidth: 0 },
+            timingField: { display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 },
+            timingLabel: { ...ui.label, fontSize: 11, whiteSpace: 'nowrap', flexShrink: 0 },
+            timingInput: { ...ui.input, padding: '4px 7px', flex: '1 1 52px', width: 'auto', textAlign: 'right' },
+            actions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6, minWidth: 0 },
+          }
 
           React.useEffect(() => {
             if (!status || !serverKey) return
@@ -689,7 +929,10 @@ window.__ModuleLoader__.load({
           function addServer() {
             updateDraft((next) => {
               const ids = new Set(next.servers.map((server) => server.id))
-              next.servers.push({ id: nextId(ids, 'server-'), name: '', defaultCwd: '', hostKey: '', node: '', endpoints: [{ id: 'endpoint-1', label: '', target: '', address: '' }] })
+              next.servers.push({
+                id: randomId(ids, 'server-'), username: '', password: '', passwordSet: false, legacy: false,
+                endpoints: [{ id: randomId(new Set(), 'endpoint-'), address: '' }],
+              })
             })
           }
 
@@ -697,13 +940,13 @@ window.__ModuleLoader__.load({
             updateDraft((next) => {
               const server = next.servers[serverIndex]
               const ids = new Set(server.endpoints.map((endpoint) => endpoint.id))
-              server.endpoints.push({ id: nextId(ids, 'endpoint-'), label: '', target: '', address: '' })
+              server.endpoints.push({ id: randomId(ids, 'endpoint-'), address: '' })
             })
           }
 
           async function handleSave(event) {
             if (event && event.preventDefault) event.preventDefault()
-            if (!draft || busy) return
+            if (!draft || locked) return
             setBusy(true)
             setFeedback(null)
             try {
@@ -724,7 +967,7 @@ window.__ModuleLoader__.load({
           }
 
           function handleReset() {
-            if (!draft || !status || busy) return
+            if (!draft || !status || locked) return
             handledKeyRef.current = serverKey
             dirtyRef.current = false
             setDirty(false)
@@ -732,10 +975,28 @@ window.__ModuleLoader__.load({
             setFeedback(null)
           }
 
+          async function retryEndpoints(handle) {
+            if (retrying !== null) return
+            setRetrying(handle || '__all__')
+            setFeedback(null)
+            try {
+              const data = await postJson(RETRY_PATH, handle ? { handle } : {})
+              const count = Array.isArray(data.scheduled) ? data.scheduled.length : 0
+              setFeedback(count > 0
+                ? { kind: 'ok', text: fmt(t('settings.retryScheduled'), { count }) }
+                : { kind: 'info', text: t('settings.retryNone') })
+              refresh()
+            } catch (cause) {
+              setFeedback({ kind: 'error', text: fmt(t('settings.retryFailed'), { error: errorMessage(cause) }) })
+            } finally {
+              setRetrying(null)
+            }
+          }
+
           function refreshStatus() { setFeedback(null); refresh() }
 
           if (!draft) {
-            return h('section', { style: ui.page },
+            return h('section', { style: compact.page },
               h('div', null, h('h2', { style: ui.h2 }, t('settings.title')), h('p', { style: ui.p }, t('settings.description'))),
               snap.error ? h('div', { style: ui.banner, role: 'status' }, fmt(t('settings.pollError'), { error: snap.error })) : null,
               h('p', { style: ui.p }, t('settings.loading'))
@@ -743,82 +1004,100 @@ window.__ModuleLoader__.load({
           }
 
           const endpoints = status && Array.isArray(status.endpoints) ? status.endpoints : [];
-          const timingFields = numericKeys.map((key) => h('label', { key, style: ui.field },
-            h('span', { style: ui.label }, t('settings.' + key)),
-            h('input', { type: 'text', inputMode: 'numeric', value: draft[key], disabled: busy, style: ui.input, onChange: (event) => updateDraft((next) => { next[key] = event.target.value }) })
+          const retryableCount = endpoints.filter((live) => !live.connected && !live.registrationError).length
+          const timingFields = numericKeys.map((key) => h('label', { key, style: compact.timingField },
+            h('span', { style: compact.timingLabel }, t('settings.' + key)),
+            h('input', { type: 'text', inputMode: 'numeric', value: draft[key], disabled: locked, style: compact.timingInput, onChange: (event) => updateDraft((next) => { next[key] = event.target.value }) })
           ));
 
           const serverCards = draft.servers.map((server, serverIndex) => {
-            const endpointCards = server.endpoints.map((endpoint, endpointIndex) => {
+            const endpointRows = server.endpoints.map((endpoint, endpointIndex) => {
               const handle = 'ssh-pure:' + server.id + ':' + endpoint.id
               let live = null
               for (const candidate of endpoints) { if (candidate.handle === handle) live = candidate }
-              return h('div', { key: 'endpoint:' + endpoint.id, style: ui.nestedCard },
-                h('div', { style: ui.between },
-                  h('div', { style: ui.row },
-                    h('span', { style: ui.label }, fmt(t('settings.endpointTitle'), { n: endpointIndex + 1 })),
-                    h('span', { style: ui.muted }, fmt(t('settings.id'), { id: endpoint.id })),
-                    live ? h('span', { style: ui.badge }, phaseLabel(live.phase)) : null
-                  ),
-                  h('button', { type: 'button', style: ui.smallButton, disabled: busy || server.endpoints.length <= 1, onClick: () => updateDraft((next) => { next.servers[serverIndex].endpoints.splice(endpointIndex, 1) }) }, t('settings.removeEndpoint'))
+              const detail = live ? String(live.lastError || live.registrationError || '') : ''
+              const canRetry = Boolean(live && !live.connected && !live.registrationError)
+              const pendingRetry = retrying === handle
+              return h('div', { key: 'endpoint:' + endpoint.id, style: compact.endpointBlock },
+                h('div', { style: compact.endpointRow },
+                  h('span', { style: compact.endpointLabel }, fmt(t('settings.endpointTitle'), { n: endpointIndex + 1 })),
+                  h('input', {
+                    type: 'text', inputMode: 'decimal', value: endpoint.address, placeholder: t('settings.addressPlaceholder'),
+                    'aria-label': fmt(t('settings.endpointTitle'), { n: endpointIndex + 1 }), spellCheck: false,
+                    disabled: locked, style: compact.endpointInput,
+                    onChange: (event) => updateDraft((next) => { next.servers[serverIndex].endpoints[endpointIndex].address = event.target.value }),
+                  }),
+                  live ? h('span', { style: ui.badge, title: detail || (live.retrying ? t('settings.retrying') : '') }, live.retrying ? t('settings.retrying') : phaseLabel(live.phase)) : null,
+                  canRetry ? h('button', {
+                    type: 'button', style: compact.action, disabled: locked || pendingRetry, 'aria-busy': pendingRetry ? 'true' : undefined,
+                    title: t('settings.retryTitle'), onClick: () => { void retryEndpoints(handle) },
+                  }, pendingRetry ? t('settings.retrying') : t('settings.retry')) : null,
+                  h('button', { type: 'button', style: compact.action, disabled: locked || server.endpoints.length <= 1, onClick: () => updateDraft((next) => { next.servers[serverIndex].endpoints.splice(endpointIndex, 1) }) }, t('settings.removeEndpoint'))
                 ),
-                h('div', { style: ui.endpointGrid },
-                  h('label', { style: ui.field }, h('span', { style: ui.label }, t('settings.endpointLabel')), h('input', { type: 'text', value: endpoint.label, placeholder: t('settings.labelPlaceholder'), disabled: busy, style: ui.input, onChange: (event) => updateDraft((next) => { next.servers[serverIndex].endpoints[endpointIndex].label = event.target.value }) })),
-                  h('label', { style: ui.field }, h('span', { style: ui.label }, t('settings.endpointTarget')), h('input', { type: 'text', value: endpoint.target, placeholder: t('settings.targetPlaceholder'), disabled: busy, style: ui.input, onChange: (event) => updateDraft((next) => { next.servers[serverIndex].endpoints[endpointIndex].target = event.target.value }) })),
-                  h('label', { style: ui.field }, h('span', { style: ui.label }, t('settings.endpointAddress')), h('input', { type: 'text', value: endpoint.address, placeholder: t('settings.addressPlaceholder'), disabled: busy, style: ui.input, onChange: (event) => updateDraft((next) => { next.servers[serverIndex].endpoints[endpointIndex].address = event.target.value }) }))
-                ),
-                live && live.lastError ? h('div', { style: ui.errorLine }, t('settings.lastError') + live.lastError) : null,
-                live && live.connected !== true && !live.lastError ? h('div', { style: ui.errorLine }, phaseLabel(live.phase)) : null
+                detail ? h('div', { style: compact.errorLine, title: detail }, t('settings.lastError') + detail) : null
               )
             });
-            return h('div', { key: 'server:' + server.id, style: ui.card },
-              h('div', { style: ui.between },
-                h('div', null,
-                  h('div', { style: ui.h3 }, server.name.trim() ? server.name : t('settings.unnamedServer')),
-                  h('div', { style: ui.muted }, fmt(t('settings.id'), { id: server.id }))
+            return h('div', { key: 'server:' + server.id, style: compact.server },
+              h('div', { style: compact.serverRow },
+                h('span', { style: { ...ui.h3, flexShrink: 0 }, title: fmt(t('settings.id'), { id: server.id }) }, fmt(t('settings.serverTitle'), { n: serverIndex + 1 })),
+                h('label', { style: { ...compact.inlineField, flex: '0 1 170px' } },
+                  h('span', { style: compact.inlineLabel }, t('settings.username')),
+                  h('input', {
+                    type: 'text', value: server.username, placeholder: t('settings.usernamePlaceholder'), disabled: locked, autoComplete: 'off', spellCheck: false,
+                    style: compact.inlineInput,
+                    onChange: (event) => updateDraft((next) => { next.servers[serverIndex].username = event.target.value }),
+                  })
                 ),
-                h('button', { type: 'button', style: ui.smallButton, disabled: busy, onClick: () => updateDraft((next) => { next.servers.splice(serverIndex, 1) }) }, t('settings.removeServer'))
+                h('label', { style: { ...compact.inlineField, flex: '1 1 190px', maxWidth: 320 } },
+                  h('span', { style: compact.inlineLabel }, t('settings.password')),
+                  h('input', {
+                    type: 'password', value: server.password, disabled: locked, autoComplete: 'off', spellCheck: false,
+                    placeholder: server.passwordSet ? t('settings.passwordSavedPlaceholder') : t('settings.passwordPlaceholder'),
+                    style: compact.inlineInput,
+                    onChange: (event) => updateDraft((next) => { next.servers[serverIndex].password = event.target.value }),
+                  })
+                ),
+                h('button', { type: 'button', style: compact.action, disabled: locked || server.endpoints.length >= 64, onClick: () => addEndpoint(serverIndex) }, t('settings.addEndpoint')),
+                h('button', { type: 'button', style: compact.action, disabled: locked, onClick: () => updateDraft((next) => { next.servers.splice(serverIndex, 1) }) }, t('settings.removeServer'))
               ),
-              h('div', { style: ui.grid },
-                h('label', { style: ui.field }, h('span', { style: ui.label }, t('settings.serverName')), h('input', { type: 'text', value: server.name, placeholder: t('settings.namePlaceholder'), disabled: busy, style: ui.input, onChange: (event) => updateDraft((next) => { next.servers[serverIndex].name = event.target.value }) })),
-                h('label', { style: ui.field }, h('span', { style: ui.label }, t('settings.defaultCwd')), h('input', { type: 'text', value: server.defaultCwd, placeholder: t('settings.cwdPlaceholder'), disabled: busy, style: { ...ui.input, ...ui.mono }, onChange: (event) => updateDraft((next) => { next.servers[serverIndex].defaultCwd = event.target.value }) })),
-                h('label', { style: ui.field }, h('span', { style: ui.label }, t('settings.hostKey')), h('input', { type: 'text', value: server.hostKey, placeholder: t('settings.hostKeyPlaceholder'), disabled: busy, style: { ...ui.input, ...ui.mono }, onChange: (event) => updateDraft((next) => { next.servers[serverIndex].hostKey = event.target.value }) })),
-                h('label', { style: ui.field }, h('span', { style: ui.label }, t('settings.node')), h('input', { type: 'text', value: server.node, placeholder: t('settings.nodePlaceholder'), disabled: busy, style: { ...ui.input, ...ui.mono }, onChange: (event) => updateDraft((next) => { next.servers[serverIndex].node = event.target.value }) }))
-              ),
-              h('div', { style: ui.between },
-                h('span', { style: ui.label }, t('settings.endpointLabel')),
-                h('button', { type: 'button', style: ui.smallButton, disabled: busy || server.endpoints.length >= 64, onClick: () => addEndpoint(serverIndex) }, t('settings.addEndpoint'))
-              ),
-              endpointCards
+              server.legacy ? h('div', { style: ui.banner, role: 'note' }, t('settings.legacyNote')) : null,
+              h('div', { style: compact.endpointList }, endpointRows)
             )
           });
 
-          return h('section', { style: ui.page, 'data-ssh-pure-settings': 'true' },
-            h('div', null, h('h2', { style: ui.h2 }, t('settings.title')), h('p', { style: ui.p }, t('settings.description'))),
+          return h('section', { style: compact.page, 'data-ssh-pure-settings': 'true' },
+            h('div', { style: compact.titleRow }, h('h2', { style: ui.h2 }, t('settings.title')), h('p', { style: ui.p }, t('settings.description'))),
             snap.error ? h('div', { style: ui.banner, role: 'status' }, fmt(t('settings.pollError'), { error: snap.error })) : null,
             status && status.configError ? h('div', { style: ui.banner, role: 'alert' }, fmt(t('settings.configError'), { error: status.configError })) : null,
             feedback ? h('div', { style: ui.banner, role: feedback.kind === 'error' ? 'alert' : 'status' }, feedback.text) : null,
-            h('form', { noValidate: true, onSubmit: handleSave, style: { display: 'flex', flexDirection: 'column', gap: 16, minWidth: 0 } },
-              h('div', { style: ui.card },
-                h('div', null, h('h3', { style: ui.h3 }, t('settings.connection')), h('p', { style: ui.p }, t('settings.connectionNote'))),
-                h('div', { style: ui.grid }, timingFields),
+            h('form', { noValidate: true, onSubmit: handleSave, style: { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 } },
+              h('div', { style: compact.card },
+                h('div', { style: compact.serverRow },
+                  h('div', { style: { minWidth: 0, flex: '1 1 220px' } }, h('h3', { style: ui.h3 }, t('settings.servers')), h('p', { style: ui.p }, t('settings.serversNote'))),
+                  h('button', { type: 'button', style: ui.button, disabled: locked || draft.servers.length >= 64, onClick: addServer }, t('settings.addServer'))
+                ),
+                serverCards.length ? serverCards : h('p', { style: ui.p }, t('settings.emptyServers')),
+                h('p', { style: ui.muted }, t('settings.passwordNote'))
+              ),
+              h('details', { style: compact.advanced },
+                h('summary', { style: { cursor: 'pointer', fontSize: 12, fontWeight: 500 } }, t('settings.advanced')),
+                h('p', { style: ui.p }, t('settings.connectionNote')),
+                h('div', { style: compact.timingGrid }, timingFields),
                 status ? h('div', { style: ui.muted }, fmt(t('settings.blockedSteps'), { count: status.blockedSteps })) : null
               ),
-              h('div', { style: ui.card },
-                h('div', null, h('h3', { style: ui.h3 }, t('settings.servers')), h('p', { style: ui.p }, t('settings.serversNote'))),
-                serverCards.length ? serverCards : h('p', { style: ui.p }, t('settings.emptyServers')),
-                h('div', { style: ui.row }, h('button', { type: 'button', style: ui.button, disabled: busy || draft.servers.length >= 64, onClick: addServer }, t('settings.addServer')))
-              ),
-              h('div', { style: ui.row },
-                h('button', { type: 'submit', style: { ...ui.button, ...ui.primary }, disabled: busy || !dirty }, busy ? t('settings.saving') : t('settings.save')),
-                h('button', { type: 'button', style: ui.button, disabled: busy || !dirty, onClick: handleReset }, t('settings.reset')),
+              h('div', { style: compact.actions },
+                h('button', { type: 'submit', style: { ...ui.button, ...ui.primary }, disabled: locked || !dirty }, busy ? t('settings.saving') : t('settings.save')),
+                h('button', { type: 'button', style: ui.button, disabled: locked || !dirty, onClick: handleReset }, t('settings.reset')),
                 dirty ? h('span', { style: ui.muted }, t('settings.unsaved')) : null,
-                h('button', { type: 'button', style: ui.button, disabled: busy, onClick: refreshStatus }, t('settings.refresh'))
+                h('button', { type: 'button', style: ui.button, disabled: busy, onClick: refreshStatus }, t('settings.refresh')),
+                h('button', {
+                  type: 'button', style: ui.button, disabled: locked || retryableCount === 0, title: t('settings.retryAllHint'),
+                  onClick: () => { void retryEndpoints(null) },
+                }, retrying === '__all__' ? t('settings.retrying') : t('settings.retryAll'))
               )
             )
           )
         }
-
         const directoryFlowHoles = ['conversation.hero.workspace.directoryFlow', 'sidebar.workspaces.directoryFlow', 'workspace.picker.directoryFlow']
 
         function DirectoryFlow(props) {
@@ -855,7 +1134,7 @@ window.__ModuleLoader__.load({
               setError('')
               setMode('choice')
               setEndpoint(first ? first.handle : '')
-              setCwd(first ? (first.defaultCwd || first.remoteHome || '') : '')
+              setCwd(first ? (first.remoteHome || '') : '')
             }
             wasOpenRef.current = open
           }, [open])
@@ -864,7 +1143,7 @@ window.__ModuleLoader__.load({
             if (!open || mode !== 'remote' || !selectedEndpoint) return
             if (endpoint === selectedEndpoint.handle) return
             setEndpoint(selectedEndpoint.handle)
-            setCwd(selectedEndpoint.defaultCwd || selectedEndpoint.remoteHome || '')
+            setCwd(selectedEndpoint.remoteHome || '')
           }, [open, mode, endpoint, selectedEndpoint ? selectedEndpoint.handle : ''])
 
           if (!open) return null
@@ -911,8 +1190,7 @@ window.__ModuleLoader__.load({
           }
 
           const endpointOptions = endpoints.map((item) => {
-            let label = (item.label || item.endpointId) + ' · ' + (item.address || item.target || '')
-            if (item.serverName) label = item.serverName + ' · ' + label
+            let label = [item.serverName, item.label || item.endpointId, item.address || item.target || ''].filter((part, index, all) => part && all.indexOf(part) === index).join(' · ')
             if (item.connected !== true) label += ' · ' + phaseLabel(item.phase)
             return h('option', { key: item.handle, value: item.handle, disabled: item.connected !== true }, label)
           })
@@ -923,7 +1201,7 @@ window.__ModuleLoader__.load({
             let nextEndpoint = null
             for (const item of endpoints) { if (item.handle === next) nextEndpoint = item }
             setEndpoint(next)
-            setCwd(nextEndpoint ? (nextEndpoint.defaultCwd || nextEndpoint.remoteHome || '') : '')
+            setCwd(nextEndpoint ? (nextEndpoint.remoteHome || '') : '')
             setError('')
           }
 
@@ -999,6 +1277,34 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register({
           name: 'conversation.session.header.actions', id: 'ssh-pure.header', order: 20, locale: NS,
         }, HeaderAction))
+
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay', id: 'ssh-pure.workspace-path', locale: NS,
+        }, WorkspacePathDialog))
+
+        ctx.effect(() => ctx.contextMenus.register({
+          id: 'ssh-pure.workspace-path', target: 'workspace', order: 150,
+          resolve(target) {
+            if (!target || target.workspaceId === undefined) return []
+            const workspaceId = String(target.workspaceId)
+            const bindings = lastGoodStatus && Array.isArray(lastGoodStatus.workspaceBindings) ? lastGoodStatus.workspaceBindings : []
+            let current = null
+            for (const item of bindings) if (item && String(item.workspaceId) === workspaceId) current = item
+            if (!current || current.workspaceExists === false) return []
+            return [{
+              id: 'change-path',
+              label: t('workspacePath.menuLabel'),
+              run: () => {
+                openWorkspacePathDialog({
+                  workspaceId,
+                  path: current.cwd || '',
+                  title: target.displayTitle || current.title || '',
+                })
+                refresh()
+              },
+            }]
+          },
+        }), 'ssh_pure: workspace context menu')
       },
     }
   },

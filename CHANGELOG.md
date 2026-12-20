@@ -1,5 +1,58 @@
 # Changelog
 
+## 2.9.0 — 2026-12-20 — 设置页重试与紧凑布局
+
+### 新增与修改
+
+- **设置页可手动重试连接**：每个未连接的 IP 行内新增「重试」按钮，底部新增「重试未连接的 IP」。重试会立即唤醒对应端点的 watchdog；如果该端点已经在探测中，则安排在当前探测结束后立即再试一次。成功后仍走原有的 `connected` 状态恢复，不自动改选会话。
+- **重试接口**：新增同源 JSON `POST /ssh-pure/retry`，请求体可为空对象（所有未连接端点）或 `{ "handle": "ssh-pure:<serverId>:<endpointId>" }`，返回 `{ ok, scheduled, skipped }`。已连接端点跳过；provider 注册失败的单端点请求返回 409。状态中的 endpoints 新增 `retrying`。重试不改变任何会话的选择、工作区绑定或消息守卫，也不会绕过端点未连接时的拦截。
+- **更紧凑的设置布局**：每台服务器的用户名、密码和「添加 IP」控制放在同一行，每个 IP 单独一行（输入框、状态、重试和删除按钮），只有放不下时才换行；服务器间距和卡片内边距收紧。心跳与超时仍在折叠的「高级」中，多列并排显示。
+- `index.js`、`package.json` 版本更新为 2.9.0；README 的版本概览、功能、故障流程、状态接口与重试接口、文件说明同步更新。
+
+### 验证
+
+- `node --check index.js`、`node --check client.js` 和 JSON 解析通过。经现有配置接口重载真实 DSH 0.3.0-rc.4 至 2.9.0：当前为密码模式（`username: dong`、`passwordSet: true`、`legacy: false`、两个 IP），重载前后用户名和密码配置保留、未输出密码或密文，`blockedSteps: 0` 且 `remoteBash: ready`。
+- 实测 `POST /ssh-pure/retry`：对未连接的 Tailscale 端点返回 200 并调度该 handle，请求后同毫秒出现新的 `lastAttemptAt`；对正在连接的 Linear 端点返回 200 并在当前探测后排队。空对象可调度所有未连接端点，返回中的会话快照和 `blockedSteps` 未变。未知 handle 404、空 handle 400、数组请求体 400、非法 JSON 400、错误 content-type 415、跨源 403、GET 405。
+- 本轮测试时 SSH 端点不可达：Linear 连接超时，Tailscale 报旧式 Node 目标识别失败；原先绑定的会话仍按要求阻塞。因此本次没有验证「断开的端点经手动重试后成功恢复 connected」，也没有重新做浏览器目视验收；客户端已通过语法检查并随重载加载，可在 DSH 中刷新界面查看。
+
+## 2.8.0 — 2026-12-20 — 简化 SSH 设置：用户名、密码与多个 IP
+
+### 新增与修改
+
+- **设置页只填 IP、用户名、密码**：每台服务器一组用户名/密码和 1–64 个 IP；同一台机器可添加多个 IPv4/IPv6 地址。设置页移除名称、默认目录、hostKey、远端 Node 路径、SSH 别名和显示标签输入；工作目录继续在会话「修改目录」或工作区右键「修改路径」里设置。
+- **密码一次输入并加密保存**：非空密码用 Windows DPAPI（CurrentUser）加密为 `dpapi:v1:` 密文后才写入 `configEditor`；输入框留空且 `passwordSet: true` 时保留旧密文。`config` 状态、设置响应和日志只含 `passwordSet`/脱敏字段，不含明文或密文。旧的密钥/别名配置仍可加载，设置页提示补填用户名、密码后按新格式保存，保留 server id、IP 与 endpoint id，所以会话绑定与记录目录不失效。
+- **密码登录接入官方 provider**：首次保存时生成 `$DSH_HOME/ssh-pure/credential-helper` 下的 DPAPI PowerShell 脚本、C# askpass 源码/编译的 exe、Node 包装脚本及每端点密文和 `.cmd` 启动器。通过官方 `dsh-exec-host-ssh` 的 `ssh` 前缀，将固定的 `BatchMode=yes` 改为 `no` 并设置 `SSH_ASKPASS_REQUIRE=force`；密码只在解密后的 askpass 内存/标准输出中交付给本地 OpenSSH，不进命令行或日志。插件不重新实现 SSH；重载时删除已移除端点的旧 `.dpapi`/`.cmd`。
+- **首次主机密钥确认**：新格式不提供主机指纹栏；watchdog 探测带 `confirm`，遇到未知主机密钥时把算法和指纹写到宿主 warning 日志并确认（TOFU），由官方 provider 保存。旧配置如果给了 `hostKey` 仍按原固定指纹验证。
+- `GET /ssh-pure/status` 返回脱敏 `config`（`username`、`passwordSet`、`legacy`、endpoints `id/address/label`）。`POST /ssh-pure/config` 的明文 `password` 永远在保存前加密；网络地址必须是 IPv4/IPv6 字面地址。移除新配置的默认目录回退；目录仍按当前选择、工作区绑定、会话记忆、远端 home 的顺序选取，旧格式的 `defaultCwd` 仍兼容。
+- README 重写设置、认证、配置参考、目录顺序与排查为用户视角内容；新增 2.8.0 版本概览和本文件链接。`package.json`、`index.js` 版本同步为 2.8.0。
+
+### 验证
+
+- `node --check index.js`、`node --check client.js` 与 JSON 解析通过。隔离目录调用生成的助手：DPAPI 加密字符串不含明文；askpass 解密含中文、空格的密码与原值一致；模拟 ssh 实际验证 `.cmd`→Electron-as-Node→Node 包装器参数引用完整、`BatchMode=no`、`SSH_ASKPASS_REQUIRE=force`，以及 askpass 从密文取回原密码。
+- 经真实 DSH 0.3.0-rc.4 的配置接口重载到 2.8.0：旧配置按旧格式继续加载；新增临时 `testv28` 用户 `ssh_pure_test` / `127.0.0.1` 后响应脱敏、profile 中只出现 DPAPI 密文，官方 provider 成功注册并实际进入 SSH 连接阶段（本机 22 未监听，返回 connection refused）。留空密码后密文未变；缺失密码和非法 IP 被 400 拒绝且不落盘。
+- 测试后通过旧格式原配置重载恢复，仅原 `dongubuntu` 的两个端点存在；测试密文和临时工作区 scratch 文件已删除。由于本轮测试时 SSH 端点连接超时且本机无密码认证 sshd，**未完成一次到达远端 shell 的密码登录端到端验证**；首次主机指纹确认的交互流程也还待可达主机实测。旧版按会话路由、故障隔离、工作区路径等逻辑未改。
+
+## 2.7.0 — 2026-12-19 — 工作区右键修改远程路径；精简 README 版本概览
+
+
+
+### 新增与修改
+
+- **工作区右键「修改路径」**：通过 `ctx.contextMenus.register` 的 `workspace` 目标，在 DSH 原生工作区右键菜单加入「修改路径…」。只对已有 `ssh_pure` 远程绑定的工作区显示；菜单打开客户端 `shell.overlay` 弹窗，带入当前绑定 cwd，可输入绝对 POSIX 路径，也可复用现有 `directory.browser.dialog` 浏览所选端点上的目录。
+- **新增 `POST /ssh-pure/workspace-directory`**：同源 JSON 请求体为 `{ workspaceId, path }`。要求工作区有 ssh_pure 绑定、绑定端点已连接，并通过官方执行宿主列出目标目录以确认存在。成功后更新绑定记录的 `cwd`，对当前选择同一端点的会话以及符合绑定资格的待绑定会话应用规范化路径（会话 id 不变），返回 `path`、`previousPath`、`updatedSessionIds`、`skippedSessionIds`、`missingSessionIds` 和更新后的 `binding`。显式选择其他端点的会话被跳过；目录校验失败不改状态；多会话更新中途失败时会回滚已改会话。路径变更和自动绑定对同一工作区串行化，变更期间拒绝并发修改。
+- **DSH 工作区锚点不变**：`Workspace.path` 是本地登记锚点，当前 DSH 不提供重写；此功能修改的是 `ssh_pure` 保存的远端工作目录绑定，不移动本地锚点，不复制文件，也不在远端创建目录。未绑定 `ssh_pure` 或普通本地工作区不显示此菜单。
+- 客户端模块 `inject` 新增 `contextMenus`（`uiWorkspace` 为原有注入），`package.json` 的 `dsh.client.inject` 新增 `ui-context-menu`、`ui-layout` 包依赖；`package.json` 升至 2.7.0，描述同步。宿主端 `index.js` 版本与状态接口一致升至 2.7.0。
+- **README 面向使用者**：在开头保留简短的「版本概览」表并链接本文件，删除给模型看的 README 撰写规则和维护流程说明，详细实现与验证记录集中到这里。同步工作区路径功能、快速上手、状态路由、已验证环境和限制说明。
+
+### 验证
+
+- `node --check index.js`、`node --check client.js`、`package.json` 解析和 `git diff --check` 通过；经现有配置接口重载真实 DSH 0.3.0-rc.4 至 2.7.0 后，两端点 `connected`，`blockedSteps: 0`、`remoteBash: ready`、六个上下文工具仍为 independent，原有三个会话与两个工作区绑定保持不变。
+- 用临时远端目录和临时工作区实测新路由：GET 405、跨源 403、错误 content-type 415、未知工作区 404、缺失 workspaceId 与相对路径 400、不存在的远端目录 502；有效路径返回规范化 `path` 和 `previousPath`，再调用仍可成功。
+- 实测会话联动：临时工作区中两个会话自动绑定到 Tailscale 后，把路径从 `two` 改到 `one` 时一个会话更新、再改到 `one/sub` 时两个会话同时更新，均保持会话 id 和端点选择；不存在的目标路径返回 502 且原 cwd 不变。
+- 实测故障与改选：把 Tailscale 的 target 临时设为不可解析地址并重载后，Tailscale 为 `disconnected`、Linear 仍 `connected`；只有绑定 Tailscale 的原有会话和临时会话被阻塞，两个 Linear 原有会话不受影响；断线期间创建的新临时会话显示待绑定且 `blocked: true`，选择断开的 Tailscale 返回 409。把其中一个被阻塞临时会话改到 Linear 后接口 200，会话 id 不变，另一个待绑定会话也按新工作区绑定自动应用；恢复 Tailscale 配置后两端点自动重连、原会话恢复且原 cwd 保留。混用端点时再次修改工作区路径，只更新 Linear 的两个会话，另一个仍显式绑定 Tailscale 的会话进入 `skippedSessionIds` 并保持原 cwd。
+- 测试结束后已释放临时会话、移除绑定和本地锚点、删除临时会话日志/缓存/状态文件与远端临时目录；临时测试路由移除后重载。恢复后的 `index.js` SHA-256 与测试前一致（`7ef63b5765d0f7e4881c21a317770604b45333a85a51810e45bd2b91edb8bcfe`），最终仅保留原有三个会话、两个工作区绑定。
+- 本轮未进行浏览器界面的目视验收；客户端通过语法检查，菜单注册、弹窗和状态流经代码审查与真实宿主接口验证，刷新 DSH Web UI 后可确认交互呈现。
+
 ## 2.6.0 — 2026-12-17 — 统一「修改目录」，支持本地会话
 
 ### 新增与修改

@@ -13,6 +13,166 @@ import * as nodePath from 'node:path'
 import * as nodeOs from 'node:os'
 import { randomUUID } from 'node:crypto'
 
+import { execFileSync } from 'node:child_process'
+import * as nodeNet from 'node:net'
+
+// Password login helpers live below the DSH home directory. Only DPAPI
+// ciphertext is persisted; askpass decrypts it into ssh's stdout pipe in memory.
+const DPAPI_PREFIX = 'dpapi:v1:'
+const ASKPASS_HELPER_NAME = 'ssh-pure-askpass-v1'
+const POWERSHELL_EXE = 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
+const DPAPI_PROTECT_SOURCE = [
+  'param([Parameter(Mandatory=$true)][ValidateSet(\'protect\',\'unprotect\')][string]$Action)',
+  '$ErrorActionPreference = \'Stop\'',
+  'Add-Type -AssemblyName System.Security',
+  '$text = [Console]::In.ReadToEnd().Trim()',
+  '$raw = [Convert]::FromBase64String($text)',
+  'if ($Action -eq \'protect\') { $out = [System.Security.Cryptography.ProtectedData]::Protect($raw, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser) } else { $out = [System.Security.Cryptography.ProtectedData]::Unprotect($raw, $null, [System.Security.Cryptography.DataProtectionScope]::CurrentUser) }',
+  '[Console]::Out.Write([Convert]::ToBase64String($out))',
+].join('\n')
+const ASKPASS_SOURCE = [
+  'using System;',
+  'using System.IO;',
+  'using System.Security.Cryptography;',
+  'using System.Text;',
+  'class Program {',
+  '  static int Main(string[] args) {',
+  '    try {',
+  '      Console.OutputEncoding = new UTF8Encoding(false);',
+  '      string blob = Environment.GetEnvironmentVariable("SSH_PURE_ASKPASS_BLOB");',
+  '      if (String.IsNullOrEmpty(blob)) throw new Exception("missing credential blob");',
+  '      string text = File.ReadAllText(blob).Trim();',
+  '      byte[] encrypted = Convert.FromBase64String(text);',
+  '      byte[] clear = ProtectedData.Unprotect(encrypted, null, DataProtectionScope.CurrentUser);',
+  '      Console.Out.Write(Encoding.UTF8.GetString(clear));',
+  '      Console.Out.Flush();',
+  '      return 0;',
+  '    } catch (Exception error) {',
+  '      Console.Error.WriteLine("ssh_pure askpass: " + error.Message);',
+  '      return 1;',
+  '    }',
+  '  }',
+  '}',
+].join('\n')
+const SSH_WRAPPER_SOURCE = [
+  "'use strict'",
+  "const path = require('node:path')",
+  "const { spawnSync } = require('node:child_process')",
+  'const blobPath = process.argv[2]',
+  'const args = process.argv.slice(3).map((arg) => /^BatchMode=yes$/i.test(arg) ? "BatchMode=no" : arg)',
+  'const env = Object.assign({}, process.env, {',
+  '  SSH_PURE_ASKPASS_BLOB: blobPath,',
+  "  SSH_ASKPASS: path.join(__dirname, 'ssh-pure-askpass-v1.exe'),",
+  "  SSH_ASKPASS_REQUIRE: 'force',",
+  '})',
+  "if (!env.DISPLAY) env.DISPLAY = 'ssh_pure:0'",
+  "const result = spawnSync('ssh', args, { stdio: 'inherit', env, windowsHide: true })",
+  "if (result.error) { process.stderr.write('ssh_pure: could not start ssh: ' + String(result.error.message || result.error) + '\\n'); process.exit(127) }",
+  "if (typeof result.status === 'number') process.exit(result.status)",
+  'process.exit(1)',
+].join('\n')
+
+function credentialHelperPaths() {
+  const dshHome = process.env.DSH_HOME || nodePath.join(nodeOs.homedir(), '.dsh')
+  const dir = nodePath.join(dshHome, 'ssh-pure', 'credential-helper')
+  return {
+    dir,
+    dpapiScript: nodePath.join(dir, 'dpapi-protect.ps1'),
+    askpassSource: nodePath.join(dir, ASKPASS_HELPER_NAME + '.cs'),
+    askpassExe: nodePath.join(dir, ASKPASS_HELPER_NAME + '.exe'),
+    wrapperJs: nodePath.join(dir, 'ssh-wrapper.cjs'),
+  }
+}
+
+function credentialHelperExists(paths) {
+  const fsCore = nodeRequire('node:fs')
+  return [paths.dpapiScript, paths.askpassSource, paths.askpassExe, paths.wrapperJs].every((file) => fsCore.existsSync(file))
+}
+
+async function ensureCredentialHelpers() {
+  if (process.platform !== 'win32') throw new Error('saving SSH passwords is supported only on Windows (DPAPI)')
+  const paths = credentialHelperPaths()
+  await nodeFs.mkdir(paths.dir, { recursive: true })
+  await nodeFs.writeFile(paths.dpapiScript, DPAPI_PROTECT_SOURCE, 'utf8')
+  await nodeFs.writeFile(paths.askpassSource, ASKPASS_SOURCE, 'utf8')
+  await nodeFs.writeFile(paths.wrapperJs, SSH_WRAPPER_SOURCE, 'utf8')
+  const fsCore = nodeRequire('node:fs')
+  if (!fsCore.existsSync(paths.askpassExe)) {
+    const windir = process.env.SystemRoot || process.env.WINDIR || 'C:/Windows'
+    const candidates = [
+      nodePath.join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+      nodePath.join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe'),
+    ]
+    const csc = candidates.find((candidate) => fsCore.existsSync(candidate))
+    if (!csc) throw new Error('Windows C# compiler csc.exe was not found; cannot prepare the SSH password helper')
+    try {
+      execFileSync(csc, ['/nologo', '/target:exe', '/out:' + paths.askpassExe, paths.askpassSource], { encoding: 'utf8', windowsHide: true, stdio: 'pipe' })
+    } catch (error) {
+      const detail = error && error.stderr ? String(error.stderr).slice(0, 500) : describeError(error)
+      throw new Error('could not compile the ssh_pure password helper: ' + detail)
+    }
+    const compiled = await nodeFs.stat(paths.askpassExe).catch(() => null)
+    if (!compiled || compiled.size === 0) throw new Error('the ssh_pure password helper was not produced')
+  }
+  return paths
+}
+
+function validateSshPassword(value, label) {
+  if (typeof value !== 'string' || value.length === 0) throw new Error(label + ' is required')
+  if (value.length > 1024) throw new Error(label + ' is too long (max 1024 characters)')
+  for (let index = 0; index < value.length; index++) {
+    const code = value.charCodeAt(index)
+    if (code < 32 || code === 127) throw new Error(label + ' contains a control character')
+  }
+  return value
+}
+
+function isDpapiToken(value) {
+  if (typeof value !== 'string' || !value.startsWith(DPAPI_PREFIX)) return false
+  const payload = value.slice(DPAPI_PREFIX.length)
+  if (payload.length < 16 || payload.length > 16384 || !/^[A-Za-z0-9+/]+=*$/.test(payload)) return false
+  try { return Buffer.from(payload, 'base64').length >= 8 } catch { return false }
+}
+
+function protectSecretWithDpapi(password, paths) {
+  validateSshPassword(password, 'SSH password')
+  const encoded = Buffer.from(password, 'utf8').toString('base64')
+  let output
+  try {
+    output = execFileSync(POWERSHELL_EXE, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', paths.dpapiScript, 'protect'], { input: encoded, encoding: 'utf8', windowsHide: true, maxBuffer: 1048576 })
+  } catch (error) {
+    throw new Error('could not encrypt the SSH password with Windows DPAPI: ' + describeError(error))
+  }
+  const cipher = String(output).trim()
+  if (!cipher || !/^[A-Za-z0-9+/]+=*$/.test(cipher)) throw new Error('Windows DPAPI returned an invalid encrypted password')
+  return DPAPI_PREFIX + cipher
+}
+
+async function writePasswordEndpointWrapper(paths, serverId, endpointId, encryptedPassword) {
+  if (!isDpapiToken(encryptedPassword)) throw new Error('stored SSH password is not DPAPI-encrypted')
+  const stem = serverId + '--' + endpointId
+  const blobPath = nodePath.join(paths.dir, stem + '.dpapi')
+  const commandPath = nodePath.join(paths.dir, stem + '.cmd')
+  await nodeFs.writeFile(blobPath, encryptedPassword.slice(DPAPI_PREFIX.length), 'utf8')
+  const command = ['@echo off', 'setlocal', 'set "ELECTRON_RUN_AS_NODE=1"', '"' + process.execPath + '" "' + paths.wrapperJs + '" "' + blobPath + '" %*', 'exit /b %ERRORLEVEL%'].join('\r\n')
+  await nodeFs.writeFile(commandPath, command, 'utf8')
+  const comspec = process.env.ComSpec || nodePath.join(process.env.SystemRoot || 'C:/Windows', 'System32', 'cmd.exe')
+  return [comspec, '/d', '/s', '/c', commandPath]
+}
+
+/** Drop DPAPI blobs and cmd wrappers for endpoints that were removed or switched back to legacy auth. */
+async function pruneStalePasswordWrappers(paths, activeStems) {
+  let entries
+  try { entries = await nodeFs.readdir(paths.dir, { withFileTypes: true }) } catch { return }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const match = /^(.+)\.(dpapi|cmd)$/.exec(entry.name)
+    if (!match || activeStems.has(match[1])) continue
+    try { await nodeFs.rm(nodePath.join(paths.dir, entry.name), { force: true }) } catch {}
+  }
+}
+
+
 const nodeRequire = createRequire(import.meta.url)
 const V8_COMPAT_KEY = Symbol.for('ssh_pure.v8WireCompatibility.v1')
 // The Node releases supported by the official DSH daemon (24.22.3 and 26.x)
@@ -25,15 +185,17 @@ const OFFICIAL_DAEMON_WIRE_VERSION = 15
 export const name = 'ssh_pure'
 export const inject = ['execHosts', 'toolExecHosts', 'agents', 'sessions', 'tools', 'workingDirectory', 'storageDomain', 'workspaceRegistry']
 
-const VERSION = '2.6.0'
+const VERSION = '2.9.0'
 const PREFIX = 'ssh-pure:'
 const LEGACY_HANDLE = 'ssh-pure'
 const STATUS_PATH = '/ssh-pure/status'
 const CONFIG_PATH = '/ssh-pure/config'
+const RETRY_PATH = '/ssh-pure/retry'
 const SELECT_PATH = '/ssh-pure/select'
 const BROWSE_PATH = '/ssh-pure/browse'
 const LOCAL_DIRECTORY_PATH = '/ssh-pure/local-directory'
 const REMOTE_WORKSPACE_PATH = '/ssh-pure/workspaces/remote'
+const WORKSPACE_DIRECTORY_PATH = '/ssh-pure/workspace-directory'
 const BINDING_DOMAIN = 'ssh_pure_workspaces'
 const LIST_LIMIT = 500
 const BODY_LIMIT = 262144
@@ -238,6 +400,34 @@ function normalizeConfig(input) {
     const id = checkId(server.id, 'servers[' + serverIndex + '].id')
     if (seenServerIds.has(id)) throw new Error('duplicate server id: ' + id)
     seenServerIds.add(id)
+    // New layout: one username and DPAPI ciphertext per machine, plus any
+    // number of IP addresses. The old alias/key layout remains readable until
+    // the user saves the simplified form (so a plugin reload loses no routes).
+    const legacy = !hasOwn(server, 'username') && !hasOwn(server, 'password') && hasOwn(server, 'defaultCwd')
+    if (!legacy) {
+      const username = cleanText(server.username, 'server ' + id + ' username', 128, false)
+      if (username.includes('@') || username.startsWith('-')) throw new Error('server ' + id + ' username must not contain @ or start with -')
+      if (!isDpapiToken(server.password)) throw new Error('server ' + id + ' password is missing or is not DPAPI-encrypted; enter a password and save again')
+      if (!Array.isArray(server.endpoints) || server.endpoints.length === 0 || server.endpoints.length > 64) {
+        throw new Error('server ' + id + ' must have between 1 and 64 IP addresses')
+      }
+      const seenEndpointIds = new Set()
+      const endpoints = []
+      for (let endpointIndex = 0; endpointIndex < server.endpoints.length; endpointIndex++) {
+        const endpoint = server.endpoints[endpointIndex]
+        if (!isObject(endpoint)) throw new Error('server ' + id + ' endpoints[' + endpointIndex + '] must be an object')
+        const endpointId = checkId(endpoint.id, 'server ' + id + ' endpoint id')
+        if (seenEndpointIds.has(endpointId)) throw new Error('duplicate endpoint id in server ' + id + ': ' + endpointId)
+        seenEndpointIds.add(endpointId)
+        if (typeof endpoint.address !== 'string') throw new Error('server ' + id + ' endpoint ' + endpointId + ' address must be a string')
+        let address = endpoint.address.trim()
+        if (address.startsWith('[') && address.endsWith(']')) address = address.slice(1, -1)
+        if (!nodeNet.isIP(address)) throw new Error('server ' + id + ' endpoint ' + endpointId + ' address must be an IPv4 or IPv6 address')
+        endpoints.push({ id: endpointId, address })
+      }
+      out.servers.push({ id, username, password: server.password, endpoints })
+      continue
+    }
     const name = cleanText(server.name, 'server ' + id + ' name', 100, true)
     const defaultCwd = cleanText(server.defaultCwd, 'server ' + id + ' defaultCwd', 1000, true)
     if (!defaultCwd.startsWith('/')) throw new Error('server ' + id + ' defaultCwd must be an absolute POSIX path')
@@ -264,6 +454,32 @@ function normalizeConfig(input) {
     out.servers.push({ id, name, defaultCwd, hostKey, node, endpoints })
   }
   return out
+}
+
+/** Status/UI view of config: never includes encrypted secrets. */
+function publicConfig(config) {
+  const out = { version: config.version }
+  for (const key of Object.keys(LIMITS)) out[key] = config[key]
+  out.servers = config.servers.map((server) => ({
+    id: server.id,
+    username: server.username || '',
+    passwordSet: Boolean(server.password),
+    legacy: !server.username,
+    endpoints: server.endpoints.map((endpoint) => ({
+      id: endpoint.id,
+      address: server.username ? endpoint.address : endpoint.address,
+      label: server.username ? endpoint.address : endpoint.label,
+    })),
+  }))
+  return out
+}
+
+function formatSshTarget(username, address) {
+  return username + '@' + (address.includes(':') ? '[' + address + ']' : address)
+}
+
+function sshTargetForDisplay(record) {
+  return record.username ? formatSshTarget(record.username, record.address) : record.target
 }
 
 /** Validate a durable workspace binding read from our own storage domain. */
@@ -310,6 +526,9 @@ export function apply(ctx, rawPluginConfig) {
   let reconciling = false
   const bindings = new Map()
   const autoErrors = new Map()
+  // Workspaces whose saved remote directory is being changed. Reconciliation
+  // and session selection changes skip these until the update commits or rolls back.
+  const workspaceDirectoryUpdates = new Set()
   try { pluginEntry = ctx.fiber && ctx.fiber.entry ? ctx.fiber.entry : null } catch {}
 
   try {
@@ -448,17 +667,21 @@ export function apply(ctx, rawPluginConfig) {
 
   for (const server of runtimeConfig.servers) {
     for (const endpoint of server.endpoints) {
+      const legacy = typeof server.username !== 'string'
+      const address = legacy ? endpoint.address : endpoint.address
       const record = {
         handle: PREFIX + server.id + ':' + endpoint.id,
         serverId: server.id,
-        serverName: server.name,
+        serverName: legacy ? server.name : server.username,
+        username: legacy ? null : server.username,
         endpointId: endpoint.id,
-        label: endpoint.label,
-        target: endpoint.target,
-        address: endpoint.address,
-        defaultCwd: server.defaultCwd,
-        hostKey: server.hostKey,
-        node: server.node,
+        label: legacy ? endpoint.label : endpoint.address,
+        target: legacy ? endpoint.target : formatSshTarget(server.username, endpoint.address),
+        address,
+        defaultCwd: legacy ? server.defaultCwd : null,
+        hostKey: legacy ? server.hostKey : '',
+        node: legacy ? server.node : '',
+        password: legacy ? null : server.password,
         phase: 'connecting',
         changedAt: Date.now(),
         lastAttemptAt: null,
@@ -468,6 +691,9 @@ export function apply(ctx, rawPluginConfig) {
         remoteHome: null,
         consecutiveFailures: 0,
         registrationError: null,
+        retryRequested: false,
+        retrying: false,
+        wake: null,
       }
       endpoints.push(record)
       byHandle.set(record.handle, record)
@@ -711,6 +937,7 @@ export function apply(ctx, rawPluginConfig) {
     try {
       for (const [workspaceId, binding] of Array.from(bindings.entries())) {
         if (disposed) return
+        if (workspaceDirectoryUpdates.has(workspaceId)) continue
         let workspace
         try { workspace = ctx.workspaceRegistry.get(workspaceId) } catch {}
         if (!workspace) continue
@@ -802,6 +1029,35 @@ export function apply(ctx, rawPluginConfig) {
         resolve()
       }
       timer = setTimeout(finish, ms)
+      lifetime.signal.addEventListener('abort', finish, { once: true })
+    })
+  }
+
+  function wakeWatchdog(record) {
+    record.retryRequested = true
+    const wake = record.wake
+    if (typeof wake === 'function') {
+      record.wake = null
+      wake()
+    }
+  }
+
+  function watchdogSleep(record, ms) {
+    if (disposed || lifetime.signal.aborted) return Promise.resolve()
+    if (record.retryRequested) { record.retryRequested = false; return Promise.resolve() }
+    return new Promise((resolve) => {
+      let done = false
+      let timer = null
+      const finish = () => {
+        if (done) return
+        done = true
+        if (timer !== null) clearTimeout(timer)
+        lifetime.signal.removeEventListener('abort', finish)
+        if (record.wake === finish) record.wake = null
+        resolve()
+      }
+      timer = setTimeout(finish, ms)
+      record.wake = finish
       lifetime.signal.addEventListener('abort', finish, { once: true })
     })
   }
@@ -937,7 +1193,20 @@ export function apply(ctx, rawPluginConfig) {
     lifetime.signal.addEventListener('abort', onLifetime, { once: true })
     const timer = setTimeout(() => controller.abort(new Error('ssh_pure probe timed out after ' + timeoutMs + 'ms')), timeoutMs)
     try {
-      const reply = await probe(record.handle, {}, { signal: controller.signal })
+      const probeOptions = { signal: controller.signal }
+      if (!record.hostKey) {
+        probeOptions.confirm = async (question) => {
+          let summary = 'unknown host key'
+          try {
+            const keys = question && Array.isArray(question.keys) ? question.keys : []
+            if (keys.length) summary = keys.map((key) => String(key.type || 'key') + ' ' + String(key.fingerprint || key.sha256 || '?')).join(', ')
+            else if (question && question.detail) summary = String(question.detail).slice(0, 300)
+          } catch {}
+          log('warn', record.handle + ' trusting new SSH host key on first connection: ' + summary)
+          return true
+        }
+      }
+      const reply = await probe(record.handle, {}, probeOptions)
       if (reply === null || typeof reply !== 'object' || typeof reply.at !== 'number' || !Number.isFinite(reply.at)) {
         throw new Error('invalid ssh_pure heartbeat response')
       }
@@ -975,20 +1244,23 @@ export function apply(ctx, rawPluginConfig) {
         } else if (record.phase === 'connecting' && Date.now() - missingSince > runtimeConfig.registrationWaitMs) {
           markDisconnected(record, 'ssh_pure execution host registration did not appear in time')
         }
-        await sleep(250)
+        await watchdogSleep(record, 250)
         continue
       }
       missingSince = null
       record.lastAttemptAt = Date.now()
+      record.retryRequested = false
+      record.retrying = true
       const timeout = record.phase === 'connected' ? runtimeConfig.probeTimeoutMs
         : record.phase === 'connecting' ? runtimeConfig.initialTimeoutMs : runtimeConfig.reconnectTimeoutMs
-      const outcome = await attempt(record, timeout)
+      let outcome
+      try { outcome = await attempt(record, timeout) } finally { record.retrying = false }
       if (disposed) break
       if (outcome.ok) {
         record.consecutiveFailures = 0
         record.lastOkAt = Date.now()
         markConnected(record)
-        await sleep(runtimeConfig.heartbeatMs)
+        await watchdogSleep(record, runtimeConfig.heartbeatMs)
       } else {
         record.consecutiveFailures++
         const message = describeError(outcome.error)
@@ -997,7 +1269,7 @@ export function apply(ctx, rawPluginConfig) {
         if ((record.phase === 'connected' || record.phase === 'connecting') && record.consecutiveFailures >= runtimeConfig.failureLimit) {
           markDisconnected(record, message)
         }
-        await sleep(runtimeConfig.retryMs)
+        await watchdogSleep(record, runtimeConfig.retryMs)
       }
     }
   }
@@ -1047,13 +1319,23 @@ export function apply(ctx, rawPluginConfig) {
     if (disposed) return
     await migrateLegacySelections()
     if (disposed) return
+    try {
+      const active = new Set(endpoints.filter((record) => record.password).map((record) => record.serverId + '--' + record.endpointId))
+      await pruneStalePasswordWrappers(credentialHelperPaths(), active)
+    } catch (error) { log('warn', 'could not prune stale password wrappers: ' + describeError(error)) }
     const children = []
+    let credentialHelpers = null
     for (const record of endpoints) {
       if (disposed) return
       try {
         const raw = { handle: record.handle, displayName: record.serverName + ' / ' + record.label, host: record.target }
-        if (record.node) raw.node = record.node
-        if (record.hostKey) raw.hostKeys = [record.hostKey]
+        if (record.password) {
+          if (!credentialHelpers) credentialHelpers = await ensureCredentialHelpers()
+          raw.ssh = await writePasswordEndpointWrapper(credentialHelpers, record.serverId, record.endpointId, record.password)
+        } else {
+          if (record.node) raw.node = record.node
+          if (record.hostKey) raw.hostKeys = [record.hostKey]
+        }
         const validated = provider.Config(raw)
         const child = ctx.plugin(provider, validated)
         children.push(child)
@@ -1084,11 +1366,12 @@ export function apply(ctx, rawPluginConfig) {
       serverName: record.serverName,
       endpointId: record.endpointId,
       label: record.label,
-      target: record.target,
+      target: sshTargetForDisplay(record),
       address: record.address,
       defaultCwd: record.defaultCwd,
       phase: record.phase,
       connected: record.phase === 'connected',
+      retrying: record.retrying || record.retryRequested,
       changedAt: record.changedAt,
       lastAttemptAt: record.lastAttemptAt,
       lastProbeAt: record.lastProbeAt,
@@ -1179,7 +1462,7 @@ export function apply(ctx, rawPluginConfig) {
       ok: true,
       plugin: 'ssh_pure',
       version: VERSION,
-      config: clone(runtimeConfig),
+      config: publicConfig(runtimeConfig),
       configError,
       endpoints: endpoints.map(endpointSnapshot),
       sessions,
@@ -1256,6 +1539,37 @@ export function apply(ctx, rawPluginConfig) {
     })
   }
 
+  async function prepareConfigForSave(candidate) {
+    if (!isObject(candidate)) throw new Error('ssh_pure config must be an object')
+    if (!Array.isArray(candidate.servers)) return candidate
+    let helpers = null
+    const prepared = Object.assign({}, candidate)
+    prepared.servers = []
+    for (let index = 0; index < candidate.servers.length; index++) {
+      const input = candidate.servers[index]
+      if (!isObject(input)) { prepared.servers.push(input); continue }
+      // Keep the previous alias/key layout writable for backwards compatibility.
+      const pureLegacy = !hasOwn(input, 'username') && !hasOwn(input, 'password') && !hasOwn(input, 'passwordSet') && !hasOwn(input, 'legacy') && hasOwn(input, 'defaultCwd')
+      if (pureLegacy) { prepared.servers.push(input); continue }
+      const server = Object.assign({}, input)
+      delete server.passwordSet
+      delete server.legacy
+      const label = 'server ' + (typeof input.id === 'string' ? input.id : index) + ' password'
+      if (typeof input.password === 'string' && input.password.length > 0) {
+        validateSshPassword(input.password, label)
+        if (!helpers) helpers = await ensureCredentialHelpers()
+        server.password = protectSecretWithDpapi(input.password, helpers)
+      } else {
+        const previous = runtimeConfig.servers.find((entry) => entry.id === input.id && entry.username && entry.password)
+        const reuse = (input.passwordSet === true || input.legacy === true) && previous && previous.password
+        if (!reuse) throw new Error(label + ' is required; enter a password and save again')
+        server.password = previous.password
+      }
+      prepared.servers.push(server)
+    }
+    return prepared
+  }
+
   async function handleConfig(req, res) {
     if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, req.method, { allow: 'POST' })
     if (!isSameOrigin(req)) return sendJson(res, 403, { ok: false, error: 'cross-origin configuration changes are refused' }, req.method)
@@ -1265,14 +1579,49 @@ export function apply(ctx, rawPluginConfig) {
     try {
       const body = await readJsonBody(req)
       const candidate = isObject(body) && hasOwn(body, 'config') ? body.config : body
-      const normalized = normalizeConfig(candidate)
+      const prepared = await prepareConfigForSave(candidate)
+      const normalized = normalizeConfig(prepared)
       const editor = ctx.get('configEditor')
       if (!editor || typeof editor.edit !== 'function') throw httpError(503, 'configEditor service is unavailable')
       if (!pluginEntry) throw httpError(503, 'the ssh_pure configuration entry is unavailable')
       await editor.edit(pluginEntry, () => clone(normalized))
-      return sendJson(res, 200, { ok: true, config: normalized }, req.method)
+      return sendJson(res, 200, { ok: true, config: publicConfig(normalized) }, req.method)
     } catch (error) {
       log('warn', 'config save failed: ' + describeError(error))
+      return sendJson(res, error.httpStatus || 400, { ok: false, error: describeError(error) }, req.method)
+    }
+  }
+
+  async function handleRetry(req, res) {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, req.method, { allow: 'POST' })
+    if (!isSameOrigin(req)) return sendJson(res, 403, { ok: false, error: 'cross-origin retry requests are refused' }, req.method)
+    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+      return sendJson(res, 415, { ok: false, error: 'content-type must be application/json' }, req.method)
+    }
+    try {
+      const body = await readJsonBody(req)
+      if (!isObject(body)) throw httpError(400, 'body must be a JSON object')
+      let targets = endpoints
+      if (hasOwn(body, 'handle') && body.handle !== null) {
+        if (typeof body.handle !== 'string' || body.handle.length === 0) throw httpError(400, 'handle must be a non-empty string')
+        const record = byHandle.get(body.handle)
+        if (!record) throw httpError(404, 'SSH endpoint not found: ' + body.handle)
+        targets = [record]
+      }
+      const scheduled = []
+      const skipped = []
+      for (const record of targets) {
+        if (record.phase === 'connected') { skipped.push({ handle: record.handle, reason: 'connected' }); continue }
+        if (record.registrationError) { skipped.push({ handle: record.handle, reason: 'registration', error: record.registrationError }); continue }
+        wakeWatchdog(record)
+        scheduled.push(record.handle)
+      }
+      if (targets.length === 1 && scheduled.length === 0 && skipped[0] && skipped[0].reason === 'registration') {
+        throw httpError(409, 'the endpoint provider failed to register; save the settings to reload ssh_pure: ' + skipped[0].error)
+      }
+      if (scheduled.length > 0) log('info', 'manual retry requested for ' + scheduled.length + ' SSH endpoint(s)')
+      return sendJson(res, 200, { ok: true, scheduled, skipped }, req.method)
+    } catch (error) {
       return sendJson(res, error.httpStatus || 400, { ok: false, error: describeError(error) }, req.method)
     }
   }
@@ -1290,6 +1639,10 @@ export function apply(ctx, rawPluginConfig) {
       if (typeof sessionId !== 'string' || sessionId.length === 0) throw httpError(400, 'sessionId is required')
       const session = ctx.sessions.get(sessionId)
       if (!session) throw httpError(404, 'session not found: ' + sessionId)
+      const currentWorkspace = workspaceOfSession(session)
+      if (currentWorkspace && workspaceDirectoryUpdates.has(String(currentWorkspace.id))) {
+        throw httpError(409, 'a workspace path change is in progress for this session; try again when it finishes')
+      }
       if (!hasOwn(body, 'endpoint')) throw httpError(400, 'endpoint is required (a handle or null for local)')
       if (body.endpoint === null) {
         await ctx.toolExecHosts.set(session, undefined)
@@ -1471,6 +1824,130 @@ export function apply(ctx, rawPluginConfig) {
   }
 
 
+  async function handleWorkspaceDirectory(req, res) {
+    if (req.method !== 'POST') return sendJson(res, 405, { ok: false, error: 'method not allowed' }, req.method, { allow: 'POST' })
+    if (!isSameOrigin(req)) return sendJson(res, 403, { ok: false, error: 'cross-origin workspace directory changes are refused' }, req.method)
+    if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+      return sendJson(res, 415, { ok: false, error: 'content-type must be application/json' }, req.method)
+    }
+    let lockedWorkspaceId = null
+    try {
+      const body = await readJsonBody(req)
+      if (!isObject(body)) throw httpError(400, 'body must be a JSON object')
+      if (typeof body.workspaceId !== 'string' || !body.workspaceId) throw httpError(400, 'workspaceId is required')
+      const workspaceId = body.workspaceId
+      const requestedPath = asRemoteDirectory(body.path)
+      if (!requestedPath) throw httpError(400, 'path must be an absolute POSIX path without control characters')
+      let workspace = null
+      try { workspace = ctx.workspaceRegistry.get(workspaceId) } catch {}
+      if (!workspace) throw httpError(404, 'workspace not found: ' + workspaceId)
+      if (workspaceDirectoryUpdates.has(workspaceId)) throw httpError(409, 'a path change is already in progress for this workspace')
+      let binding = bindings.get(workspaceId)
+      if (!binding) throw httpError(409, 'this workspace is not bound to an ssh_pure endpoint')
+      let record = byHandle.get(bindingHandle(binding))
+      if (!record) throw httpError(409, 'the endpoint remembered by this workspace is no longer configured')
+      if (record.phase !== 'connected') throw httpError(409, 'endpoint is not connected: ' + record.handle)
+
+      // Serialize with reconciliation. The lock also makes selection changes for
+      // this workspace return 409 until every session is committed or restored.
+      workspaceDirectoryUpdates.add(workspaceId)
+      lockedWorkspaceId = workspaceId
+      const waitUntil = Date.now() + 15000
+      while (reconciling && Date.now() < waitUntil) await new Promise((resolve) => setTimeout(resolve, 10))
+      if (reconciling) throw httpError(409, 'workspace reconciliation is still running; try again')
+      if (disposed || lifetime.signal.aborted) throw httpError(503, 'ssh_pure is shutting down')
+      binding = bindings.get(workspaceId)
+      if (!binding) throw httpError(409, 'this workspace is not bound to an ssh_pure endpoint')
+      record = byHandle.get(bindingHandle(binding))
+      if (!record) throw httpError(409, 'the endpoint remembered by this workspace is no longer configured')
+      if (record.phase !== 'connected') throw httpError(409, 'endpoint is not connected: ' + record.handle)
+      workspace = ctx.workspaceRegistry.get(workspaceId)
+      if (!workspace) throw httpError(404, 'workspace not found: ' + workspaceId)
+      const expectedBinding = binding
+      const listing = await requestRemoteListing(record, requestedPath)
+      if (bindings.get(workspaceId) !== expectedBinding) throw httpError(409, 'the workspace binding changed while its path was being checked; try again')
+      if (record.phase !== 'connected') throw httpError(409, 'endpoint is not connected: ' + record.handle)
+      if (disposed || lifetime.signal.aborted) throw httpError(503, 'ssh_pure is shutting down')
+
+      // This is a workspace default for the bound endpoint. Sessions currently
+      // routed to that endpoint change with it, as do eligible pending sessions.
+      // Explicit selections on another host or the local host are left alone.
+      const targets = []
+      const skippedSessionIds = []
+      const missingSessionIds = []
+      for (const rawId of Array.from(workspace.sessionIds || [])) {
+        const sessionId = String(rawId)
+        const session = ctx.sessions.get(sessionId)
+        if (!session) { missingSessionIds.push(sessionId); continue }
+        let selection = null
+        try { selection = ctx.toolExecHosts.selectionOf(session) } catch { skippedSessionIds.push(sessionId); continue }
+        if (selection) {
+          if (selection.host === record.handle) {
+            targets.push({ session, previous: { host: selection.host, cwd: selection.cwd } })
+          } else skippedSessionIds.push(sessionId)
+        } else if (bindingEligible(expectedBinding, session)) {
+          targets.push({ session, previous: null })
+        } else skippedSessionIds.push(sessionId)
+      }
+
+      const applied = []
+      let committed = false
+      try {
+        for (const target of targets) {
+          const selected = await ctx.toolExecHosts.set(target.session, { host: record.handle, cwd: listing.path })
+          if (!selected || selected.host !== record.handle) throw new Error('a session did not retain the workspace ssh_pure endpoint')
+          applied.push(target)
+          if (disposed || lifetime.signal.aborted) throw httpError(503, 'ssh_pure is shutting down')
+        }
+        if (bindings.get(workspaceId) !== expectedBinding) throw httpError(409, 'the workspace binding changed during the path change')
+        if (record.phase !== 'connected') throw httpError(409, 'endpoint is not connected: ' + record.handle)
+        const claimed = new Set(expectedBinding.claimedSessionIds)
+        for (const target of applied) claimed.add(String(target.session.id))
+        const saved = await storeBinding(workspaceId, {
+          ...expectedBinding, cwd: listing.path, updatedAt: Date.now(), claimedSessionIds: Array.from(claimed),
+        })
+        committed = true
+        for (const target of applied) autoErrors.delete(String(target.session.id))
+        log('info', 'workspace ' + workspaceId + ' directory -> ' + record.handle + ' ' + listing.path + ' (' + applied.length + ' session(s) updated)')
+        return sendJson(res, 200, {
+          ok: true, workspaceId, path: listing.path, previousPath: expectedBinding.cwd,
+          updatedSessionIds: applied.map((target) => String(target.session.id)),
+          skippedSessionIds, missingSessionIds, binding: saved,
+        }, req.method)
+      } catch (error) {
+        if (committed) throw error
+        const rollbackErrors = []
+        for (const target of applied.slice().reverse()) {
+          try {
+            if (target.previous) {
+              const restored = await ctx.toolExecHosts.set(target.session, target.previous)
+              if (!restored || restored.host !== target.previous.host) throw new Error('the original execution host was not restored')
+            } else {
+              await ctx.toolExecHosts.set(target.session, undefined)
+              if (ctx.toolExecHosts.selectionOf(target.session)) throw new Error('the original local selection was not restored')
+            }
+          } catch (rollbackError) {
+            const detail = String(target.session.id) + ': ' + describeError(rollbackError)
+            rollbackErrors.push(detail)
+            log('error', 'workspace directory rollback failed for session ' + detail)
+          }
+        }
+        if (rollbackErrors.length > 0) {
+          throw httpError(error.httpStatus || 502, describeError(error) + '; rollback failed: ' + rollbackErrors.join('; '))
+        }
+        throw error
+      }
+    } catch (error) {
+      if (!error.httpStatus) log('warn', 'workspace directory change failed: ' + describeError(error))
+      return sendJson(res, error.httpStatus || 409, { ok: false, error: describeError(error) }, req.method)
+    } finally {
+      if (lockedWorkspaceId !== null) {
+        workspaceDirectoryUpdates.delete(lockedWorkspaceId)
+        if (bindingReady && !disposed) scheduleWorkspaceReconcile(0)
+      }
+    }
+  }
+
   function wrapRoute(handler) {
     return (req, res) => {
       Promise.resolve(handler(req, res)).catch((error) => {
@@ -1552,10 +2029,12 @@ export function apply(ctx, rawPluginConfig) {
         return sendJson(res, 200, statusSnapshot(), req.method)
       })],
       [CONFIG_PATH, wrapRoute(handleConfig)],
+      [RETRY_PATH, wrapRoute(handleRetry)],
       [SELECT_PATH, wrapRoute(handleSelect)],
       [BROWSE_PATH, wrapRoute(handleBrowse)],
       [LOCAL_DIRECTORY_PATH, wrapRoute(handleLocalDirectory)],
       [REMOTE_WORKSPACE_PATH, wrapRoute(handleCreateRemoteWorkspace)],
+      [WORKSPACE_DIRECTORY_PATH, wrapRoute(handleWorkspaceDirectory)],
     ]
     for (const [path, handler] of routes) {
       try {
