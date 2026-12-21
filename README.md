@@ -8,6 +8,7 @@
 
 | 版本 | 变更摘要 |
 |---|---|
+| **2.10.0** | 修复密码连接：原生 SSH 包装器保留参数并实时转发标准输入输出，放宽首次 Node 下载与重连等待；本地「修改目录」改用 DSH 官方目录入口。 |
 | **2.9.0** | 设置页改为紧凑的行内布局：用户名、密码和各 IP 收紧排列；每个未连接的 IP 旁新增「重试」，底部可一次重试所有未连接的端点，不改变会话选择。 |
 | **2.8.0** | 设置页简化为每台服务器填写用户名、密码和多个 IP；目录在会话/工作区流程中选择。密码用 Windows DPAPI 加密保存，旧版密钥配置仍可运行并可在设置页补填用户名、密码迁移。 |
 | **2.7.0** | 工作区右键菜单新增「修改路径」，可修改 ssh_pure 远程工作区绑定的目录；精简 README 的版本记录。 |
@@ -35,7 +36,7 @@
 | 工作区绑定记忆 | 绑定按工作区 id 保存在 `ssh_pure` 的 `storageDomain` 中（仅 server/endpoint 标识与 POSIX cwd，不存文件内容）。端点断开时保留绑定，重连成功后自动恢复这些会话；断线时也可在标题旁选另一个已连接端点、修改目录或切回本地（切回本地会解除该文件夹的绑定）。 |
 | 同一会话切换多个地址 | 一台机器的设置是一组用户名、密码和多个 IP 地址。切换 IP 不会新建或替换会话；会话 id 保持不变，同一台服务器的地址间切换保留当前远程 cwd。 |
 | 标题旁显示端点与路径 | 会话标题旁显示执行宿主选择器与当前工作目录；远程会话显示所选账号/IP 与远程 cwd，本地会话显示自己的本地工作目录。 |
-| 统一「修改目录」入口（本地与远程） | 标题旁只有一个「修改目录」按钮，打开 DSH 的目录对话框：可浏览后选择，也可直接输入路径。SSH 会话用所选端点的官方执行宿主读取远端目录并校验绝对 POSIX 路径；本地会话用 DSH 的 `uiWorkspace.listDirectory` 浏览，并通过官方 `workingDirectory.set` 修改。路径只影响当前会话。 |
+| 统一「修改目录」入口（本地与远程） | 标题旁只有一个「修改目录」按钮，只影响当前会话。本地会话走 DSH 官方 `directory.browser` 组合入口，由 DSH 选择适用的目录流程（Windows 上可使用系统原生目录选择器），选定后交给 `workingDirectory.set` 校验并修改。SSH 会话仍使用带路径输入和远端浏览的对话框，经所选端点的官方执行宿主读取远端目录并校验绝对 POSIX 路径。 |
 | 工作区右键「修改路径」 | 在侧栏的工作区上点击右键，选择「修改路径…」，输入或浏览 SSH 端点上的目录并保存。这是 ssh_pure 远程工作区的路径设置：同一工作区中正在使用该端点的会话会一起切换到新路径；显式绑定其他端点或本地的会话不变。没有 ssh_pure 绑定的本地工作区使用 DSH 原有路径规则，不显示此菜单项。 |
 | 记住项目路径 | 选过的路径保存在会话的 `workspace-root/change` 事件里。同服务器切换、切回本地再选远程、或 DSH 重启后，会优先恢复该会话在这个服务器上最近使用的目录；没有记忆时使用远端 home。 |
 | 新建工作区先选本地或远程 | 新工作区的目录流程先提供「本地」和「SSH」两个入口。选本地进入 DSH 原有本地目录浏览器；选 SSH 后可选择任一已连接端点、输入或浏览远端目录，并直接创建登记到该路径的远程工作区。 |
@@ -60,13 +61,13 @@
 
 | 项目 | 要求或实测范围 |
 |---|---|
-| DSH | 0.3.x。`package.json` 的 `engines.dsh` 为 `>=0.3.0-rc.3 <0.4.0`。当前 2.9.0 已在本机 Windows DSH Desktop 0.3.0-rc.4 上重载验证；此前版本也在 rc.3 上验证过。 |
+| DSH | 0.3.x。`package.json` 的 `engines.dsh` 为 `>=0.3.0-rc.3 <0.4.0`。当前 2.10.0 已在本机 Windows DSH Desktop 0.3.0-rc.4 上重载并实测远端 bash；此前版本也在 rc.3 上验证过。 |
 | 本地系统 | 2.8.0 的新密码模式要求 DSH 运行在 Windows：加密使用 Windows DPAPI，密码助手使用系统自带的 .NET Framework `csc.exe` 编译。旧版密钥/别名配置此前也在 Windows 本地验证过。 |
-| 远端 | 可由 SSH 访问的 Linux 主机，并按官方 `dsh-exec-host-ssh` 要求准备远端 Node。实测为 Linux x86_64 + Node.js 24.22.3。新密码模式要求远端 sshd 允许该用户用密码登录。 |
+| 远端 | 可由 SSH 访问的 Linux 主机。新密码模式由官方 `dsh-exec-host-ssh` 使用或按需下载托管 Node；实测为 Linux x86_64 + Node.js 24.22.3。新密码模式要求远端 sshd 允许该用户用密码登录。旧格式仍可显式指定已有的远端 Node。 |
 | 认证 | 新设置页使用用户名 + 密码 + IP。旧版配置的 SSH 别名、`user@host`、密钥或 SSH agent 仍可加载；旧配置要在设置页补填用户名和密码后才能保存为 2.8.0 的新格式。 |
 | 本地依赖 | 没有构建步骤，无 npm 依赖。运行时复用 DSH 已有的官方 `@deepseek-ai/dsh-exec-host-ssh`、执行宿主和 UI 服务。密码模式首次保存时在 `$DSH_HOME/ssh-pure/credential-helper` 生成小型 askpass 助手。 |
 
-未逐一验证：其他 DSH 0.3.x 版本、macOS/Linux 上的本地 DSH、Windows SSH 远端、其他 CPU 架构或远端 Node 版本。DSH 0.4 不在当前兼容范围内。2.8.0 的密码加密、askpass 助手和官方 provider 注册已在本机验证；由于测试时 SSH 端点不可达，尚未完成一次到达远端 shell 的密码登录端到端验证。DSH 更新后内部接口可能变化，详见[兼容性说明](#兼容性说明)。
+2.10.0 已在本机 Windows DSH Desktop 0.3.0-rc.4 上，通过配置的 IP 连接真实 Linux x86_64 端点，并在所选会话中用 `bash` 执行远端命令；同一份已保存的 DPAPI 密码经原生包装器做关闭公钥认证的独立 SSH 探针，调试输出确认使用的是 `password`。同一轮另一个 Linear 地址为外部网络连接超时。尚未逐一验证：其他 DSH 0.3.x 版本、macOS/Linux 上的本地 DSH、Windows SSH 远端、其他 CPU 架构或远端 Node 版本，也未在清空缓存后单独复测托管 Node 的冷下载耗时。DSH 0.4 不在当前兼容范围内；DSH 更新后内部接口可能变化，详见[兼容性说明](#兼容性说明)。
 
 ## 安装
 
@@ -88,7 +89,7 @@ DSH 的添加插件对话框支持 Git 地址，也可以用它指向本仓库�
 
 1. 打开 **设置 → SSH Pure**。默认配置没有服务器（`servers: []`），因此安装后不会连接或改写任何会话。
 2. 点击 **添加服务器**：填写 **用户名**、**密码**，在 IP 地址列表里至少填一个 IP；需要时就点击 **添加 IP**。同一台机器的所有 IP 共用这一组用户名和密码。这里没有工作目录、SSH 别名、主机指纹或 Node 路径字段。
-3. 点击 **保存设置**。插件把密码加密后重载并开始连接。已保存密码的输入框会清空并提示「留空保持不变」；要更换密码时输入新密码再保存即可。首次注册官方执行宿主可能需要几秒到数十秒，受 `initialTimeoutMs` 和 `registrationWaitMs` 约束。
+3. 点击 **保存设置**。插件把密码加密后重载并开始连接。已保存密码的输入框会清空并提示「留空保持不变」；要更换密码时输入新密码再保存即可。首次连接需要注册官方执行宿主；密码端点没有现成托管 Node 时会先下载，官方 Node 下载超时预算从默认 12 秒提高到 60 秒，单次连接探测最长使用 `max(initialTimeoutMs, reconnectTimeoutMs)`（默认 90 秒）。连接失败后可在设置页点「重试」，`lastError` 会保留具体原因。
 4. 打开或新建一个会话，它默认仍在本地执行。在会话标题旁的下拉框选择已连接的端点（显示为服务器用户名与 IP）。若端点尚未连接则不能选；连接成功后选择即可，**会话 id 不变**。
 5. 标题旁会显示当前端点与远程工作目录；本地会话也显示自己的本地工作目录。第一次选择远程端点时使用该会话记住的路径；没有记忆则用远端 home。要换项目目录，点击 **修改目录**，在 DSH 的目录对话框中浏览选择或直接输入一个存在的绝对 POSIX 路径（例如 `/home/alice/project/foo`）。
 6. 同一台服务器的多个 IP 直接在下拉框间切换即可，当前项目目录会保留。切回本地时会话仍用原来的本地工作区；再次选同一台服务器时，会恢复该会话上次使用的项目目录（如果已不存在，再尝试远端 home）。之后可手动修改目录。
@@ -148,7 +149,7 @@ DSH 的添加插件对话框支持 Git 地址，也可以用它指向本仓库�
 | `password` | 该账号密码的 Windows DPAPI 密文（`dpapi:v1:`）。只在当前 Windows 用户下可解密。 |
 | `endpoints` | 1–64 个 IP 地址。每项有 `id` 与 `address`；`address` 必须是 IPv4 或 IPv6 字面地址。新格式没有 `name`、`defaultCwd`、`hostKey`、`node`、`target` 或 `label` 字段。 |
 
-- 设置页保存密码时，非空密码先加密再交给 `configEditor`；若输入为空且此前已保存密码（`passwordSet: true`），则保留原来的密文。删除一台服务器或一个 IP 并重载后，会清理对应端点留下 `.dpapi`/`.cmd` 助手文件。
+- 设置页保存密码时，非空密码先加密再交给 `configEditor`；若输入为空且此前已保存密码（`passwordSet: true`），则保留原来的密文。删除一台服务器或一个 IP 并重载后，会清理对应端点不再使用的 `.dpapi` 密文和旧版 `.cmd` 启动器。
 - 新增/编辑服务器和 IP 时会生成随机稳定 ID。修改已保存端点的 ID 等价于新建一条 handle，旧绑定会变成 `stale`，需要重新选择。
 - 保存时会做完整校验。表单或接口的非法输入会返回错误，不会把无效配置带入运行态。保存设置后插件重新加载，现有会话绑定的 handle 和已保存的项目路径仍在会话事件里。
 - **旧格式仍可加载**：`name`、`defaultCwd`、`hostKey`、`node`、`endpoints[].label/target/address` 形式的旧配置继续按原方式运行，状态里标为 `legacy: true`。在设置页保存旧配置前，需要给每台机器补填用户名和密码；服务器 id、IP 与 endpoint id 保持不变，因此已有绑定和 handle 不会失效。迁移会去掉旧默认目录，但会话已经记住的路径仍保留；需要固定目录时用「修改目录」或工作区右键路径。
@@ -156,8 +157,8 @@ DSH 的添加插件对话框支持 Git 地址，也可以用它指向本仓库�
 ### 密码保存、SSH 认证与主机指纹
 
 - 密码从同一来源的本地 DSH Web 页面提交到本机 `POST /ssh-pure/config`，经 Windows `ProtectedData.Protect(..., CurrentUser)` 加密后才写入 DSH 配置。明文不写入 profile、状态接口、响应或日志。加密绑定当前 Windows 用户；换用户或换机器无法解密，需要重新输入。
-- 每个密码端点在 `$DSH_HOME/ssh-pure/credential-helper` 下有一个 DPAPI 密文文件和生成的 `.cmd` 启动器；同目录还有一次生成的 `ssh-wrapper.cjs` 与 `ssh-pure-askpass-v1.exe` 助手。助手用 `SSH_ASKPASS` 把解密后的密码只交给本地 `ssh` 进程，不把密码放入命令行参数。
-- 官方 `dsh-exec-host-ssh` 默认固定 `BatchMode=yes`，所以密码端点通过官方支持的 `ssh` 命令前缀接入包装器：只把该选项改为 `BatchMode=no`，实际 SSH 仍是本地 `ssh`/OpenSSH，连接、远端 Node 与 DSH daemon 仍由官方 provider 管理。不修改 DSH 安装文件。
+- 每个密码端点在 `$DSH_HOME/ssh-pure/credential-helper` 下有一个 DPAPI 密文文件；同目录共享由系统 `csc.exe` 生成的原生 `ssh-pure-ssh-wrapper-v2.exe`（带同名的 `.cs` 源码）和 `ssh-pure-askpass-v1.exe`。askpass 用 `SSH_ASKPASS` 把解密后的密码只交给本地 `ssh` 进程，不把密码放入命令行参数。
+- 官方 `dsh-exec-host-ssh` 默认固定 `BatchMode=yes`，所以密码端点通过官方支持的 `ssh` 命令前缀接入包装器：只把该选项改为 `BatchMode=no` 并设置 `SSH_ASKPASS`。包装器直接按 Windows argv 规则把参数交给 `ssh`，不经 `cmd.exe`；用一个线程持续转发标准输入、另外两个线程实时转发标准输出和标准错误，因此多行探测、标准输入交互和长驻远端进程都能工作。实际 SSH、远端 Node 与 DSH daemon 仍由官方 provider 管理，不修改 DSH 安装文件。
 - 新格式不再提供 `hostKey` 字段。首次连接未知主机时，watchdog 会把主机公钥指纹写入宿主日志并确认（TOFU），官方 provider 随即将它记入其 `known_hosts`。请核对日志里的指纹。若要固定指纹而非首次自动信任，可使用仍兼容的旧格式 `hostKey`。
 - 远端 `sshd` 必须允许该用户用密码认证（例如 `PasswordAuthentication yes`）；密码只能用于 SSH 登录，插件不保存 sudo 密码，也不替你修改远端 sshd 配置。
 
@@ -166,7 +167,7 @@ DSH 的添加插件对话框支持 Git 地址，也可以用它指向本仓库�
 - **持久化位置**：选择远端并成功设置 cwd 后，若会话属于一个工作区，`ssh_pure` 在 DSH `storageDomain` 的 `ssh_pure_workspaces` 中以工作区 id 为键保存 `serverId`、`endpointId`、`cwd`、`boundAt`、`updatedAt` 与 `claimedSessionIds`。不保存文件内容，不写入远端项目。`bindingReady` / `bindingError` 与 `workspaceBindings` 可在状态接口查看。
 - **自动重连/应用的条件**：只处理该工作区里「当前没有显式宿主选择」且 `claimedSessionIds` 包含其 id，或会话创建时间不早于 `boundAt` 的会话。仍在端点 `connecting` / `disconnected` 时保留为待应用并阻止请求；同一端点恢复 `connected` 后 watchdog 自动重新应用记录中的 cwd。已在绑定前存在、未被选中的旧会话不会被改动。显式选择其他端点或切回本地优先，自动逻辑不会覆盖。
 - **解除绑定**：在标题旁切回「本地」会移除该工作区的 ssh_pure 绑定；之后新会话恢复本地默认。仅仅端点断线或插件重载不会删除绑定。远端路径不可用时该会话保持阻止而不是回退到本地，可在恢复连接后修改目录或改选其他端点。
-- **修改目录**：本地与远程会话的「修改目录」都打开 DSH 的 `directory.browser.dialog`，既可在里面浏览并选择目录，也可直接输入路径。远程列表经所选官方执行宿主在远端读取，只列目录（按名称排序，最多 500 项，超出标记 `truncated`），返回规范化 `path`、面包屑 `crumbs`、`entries` 与 `home`；没有读取文件内容或将目录镜像到本地。远程输入的路径必须是绝对 POSIX 路径；列目录只用于选择，实际选择仍由 `toolExecHosts.set` 校验。本地列表使用 DSH 自带的 `uiWorkspace.listDirectory`，最终由 `workingDirectory.set` 校验并改当前会话的本地目录。
+- **修改目录**：本地会话的「修改目录」调用 DSH 官方 `directory.browser` 组合插槽，由 DSH 选择适用的后端子流程（0.3.0-rc.4 的 Windows 本地宿主使用系统原生目录选择器），选定后提交给 `POST /ssh-pure/local-directory`，由 `workingDirectory.set` 校验并修改当前会话。SSH 会话继续使用 `ssh_pure` 自己的 `directory.browser.dialog`，既可在里面浏览并选择远端目录，也可直接输入路径；列表经所选官方执行宿主在远端读取，只列目录（按名称排序，最多 500 项，超出标记 `truncated`），返回规范化 `path`、面包屑 `crumbs`、`entries` 与 `home`。它没有读取文件内容或将目录镜像到本地；远程输入的路径必须是绝对 POSIX 路径，列目录只用于选择，实际选择由 `toolExecHosts.set` 校验。
 - **工作区右键「修改路径」**：菜单项只出现在已有 ssh_pure 远程绑定的工作区。弹窗带入当前绑定的 cwd；可直接输入绝对 POSIX 路径，也可点「浏览」复用远端的 `directory.browser.dialog`。保存时 `POST /ssh-pure/workspace-directory` 经已连接端点的官方执行宿主确认目录存在，然后把工作区绑定和当前使用同一端点的会话一起切到规范化后的路径（保留会话 id），返回 `updatedSessionIds`、`skippedSessionIds`、`missingSessionIds`。显式选择其他端点的会话会被跳过，不会被自动改回。校验失败不改状态；更新多个会话中途失败时会回滚已改的会话。DSH 的 `Workspace.path` 是本地锚点且有不可重写约束，这里修改的是 ssh_pure 保存的远端工作路径，不会移动锚点、复制文件或在远端创建目录。
 - **新建远程工作区**：新工作区的 `directoryFlow` 先提供本地/SSH 选择；选 SSH 后可从任何已连接端点浏览并选定现有目录。创建时为该工作区在 `$DSH_HOME/ssh-pure/workspaces/<uuid>` 建一个空的本地锚点（只供 DSH 工作区注册表识别），然后写入工作区记录与上述绑定。相同的 endpoint + cwd 重复创建会返回既有工作区。文件操作和命令仍由执行宿主在远端执行。
 
@@ -203,7 +204,7 @@ DSH 的添加插件对话框支持 Git 地址，也可以用它指向本仓库�
 
 ### DSH 运行时兼容边界
 
-`ssh_pure` 只使用 DSH 0.3.x 的宿主服务与客户端服务（`execHosts`、`toolExecHosts`、`agents`、`sessions`、`tools`、`configEditor`，以及 client 的 slot/projection/locale/conversation block API 与 `uiWorkspace.listDirectory`）。它还在运行时加载当前 DSH 安装自带的官方 `@deepseek-ai/dsh-exec-host-ssh` 与 `@deepseek-ai/dsh-tool-bash`。它**不修改 DSH 安装文件**，也不内置或拷贝 DSH 的官方源代码。其自身主机端和 Web 客户端代码都在本仓库中。DSH 的这些内部 API 不是稳定的跨版本公开契约；`package.json` 将 `engines.dsh` 限定在 `>=0.3.0-rc.3 <0.4.0`，但同一小版本序列内升级后仍建议先回归验证。
+`ssh_pure` 只使用 DSH 0.3.x 的宿主服务与客户端服务（`execHosts`、`toolExecHosts`、`agents`、`sessions`、`tools`、`configEditor`，以及 client 的 slot/projection/locale/conversation block API）。它还在运行时加载当前 DSH 安装自带的官方 `@deepseek-ai/dsh-exec-host-ssh` 与 `@deepseek-ai/dsh-tool-bash`。它**不修改 DSH 安装文件**，也不内置或拷贝 DSH 的官方源代码。其自身主机端和 Web 客户端代码都在本仓库中。DSH 的这些内部 API 不是稳定的跨版本公开契约；`package.json` 将 `engines.dsh` 限定在 `>=0.3.0-rc.3 <0.4.0`，但同一小版本序列内升级后仍建议先回归验证。
 
 `cordis.patch.yml` 只插入三个条目：`@deepseek-ai/dsh-exec-host`（`connectTimeoutMs: 85000`）、`@deepseek-ai/dsh-tool-exec-host`（`style: switch`、`allowHostSwitch: false`，模型没有换宿主工具）和 `ssh_pure`。SSH 协议与连接由 DSH 自带的官方 `dsh-exec-host-ssh` 提供；插件在运行时按配置为每个端点加载一个官方 provider 实例。新密码模式下，插件只通过官方 provider 的 `ssh` 前缀提供 `SSH_ASKPASS` 包装器并处理首次主机密钥确认；不重新实现 SSH 协议，也不负责配置远端服务器。
 

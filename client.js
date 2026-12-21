@@ -811,7 +811,6 @@ window.__ModuleLoader__.load({
             const payload = path ? { endpoint: value, path } : { endpoint: value }
             return postJson(BROWSE_PATH, payload, signal).then((body) => body.listing)
           }, [value])
-          const listLocalDirectory = React.useCallback((path, signal) => ctx.uiWorkspace.listDirectory(path, signal), [])
           const handleChange = async (event) => {
             const next = event.target.value
             if (next === value) return
@@ -850,12 +849,24 @@ window.__ModuleLoader__.load({
           } else if (localCwd) {
             pathControl = h('span', { key: 'localPath', 'data-ssh-pure-local-path': 'true', style: ui.headerPath, title: localCwd }, localCwd)
           }
-          const directoryDialog = browsingPath && canChangeDirectory && typeof props.renderFactorySlot === 'function' ? props.renderFactorySlot('directory.browser.dialog', {
-            open: true, busy: busy || pathBusy,
-            listDirectory: pathEditable ? listRemoteDirectory : listLocalDirectory,
-            onOpen: (pickedPath) => { setBrowsingPath(false); void savePath(pickedPath) },
-            onClose: () => setBrowsingPath(false),
-          }) : null
+          let directoryDialog = null
+          if (browsingPath && localEditable && typeof props.renderFactorySlot === 'function') {
+            // DSH 0.3.0-rc.4 picks a native chooser on a local Windows host; that backend has no listDirectory operation.
+            // Let the official composed factory own the local flow. Remote SSH browsing uses our host-side browse route.
+            directoryDialog = props.renderFactorySlot('directory.browser', {
+              open: true, busy: busy || pathBusy,
+              onPicked: (pickedPath) => { setBrowsingPath(false); void savePath(pickedPath) },
+              onCancel: () => setBrowsingPath(false),
+              onError: (reason) => { setBrowsingPath(false); setPathError(errorMessage(reason)) },
+            })
+          } else if (browsingPath && pathEditable && typeof props.renderFactorySlot === 'function') {
+            directoryDialog = props.renderFactorySlot('directory.browser.dialog', {
+              open: true, busy: busy || pathBusy,
+              listDirectory: listRemoteDirectory,
+              onOpen: (pickedPath) => { setBrowsingPath(false); void savePath(pickedPath) },
+              onClose: () => setBrowsingPath(false),
+            })
+          }
           return h('div', { style: ui.headerRoot, 'data-ssh-pure-session': sessionId },
             h('select', {
               'aria-label': t('header.select'), 'aria-busy': busy ? 'true' : undefined, title: selectTitle,

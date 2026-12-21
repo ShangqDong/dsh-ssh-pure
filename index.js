@@ -20,6 +20,7 @@ import * as nodeNet from 'node:net'
 // ciphertext is persisted; askpass decrypts it into ssh's stdout pipe in memory.
 const DPAPI_PREFIX = 'dpapi:v1:'
 const ASKPASS_HELPER_NAME = 'ssh-pure-askpass-v1'
+const SSH_WRAPPER_HELPER_NAME = 'ssh-pure-ssh-wrapper-v2'
 const POWERSHELL_EXE = 'C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
 const DPAPI_PROTECT_SOURCE = [
   'param([Parameter(Mandatory=$true)][ValidateSet(\'protect\',\'unprotect\')][string]$Action)',
@@ -54,22 +55,104 @@ const ASKPASS_SOURCE = [
   '  }',
   '}',
 ].join('\n')
+// Native C# shim compiled with csc at runtime. It passes the argv array directly
+// to ssh (no cmd.exe), preserving multiline remote commands and stdio pipes.
 const SSH_WRAPPER_SOURCE = [
-  "'use strict'",
-  "const path = require('node:path')",
-  "const { spawnSync } = require('node:child_process')",
-  'const blobPath = process.argv[2]',
-  'const args = process.argv.slice(3).map((arg) => /^BatchMode=yes$/i.test(arg) ? "BatchMode=no" : arg)',
-  'const env = Object.assign({}, process.env, {',
-  '  SSH_PURE_ASKPASS_BLOB: blobPath,',
-  "  SSH_ASKPASS: path.join(__dirname, 'ssh-pure-askpass-v1.exe'),",
-  "  SSH_ASKPASS_REQUIRE: 'force',",
-  '})',
-  "if (!env.DISPLAY) env.DISPLAY = 'ssh_pure:0'",
-  "const result = spawnSync('ssh', args, { stdio: 'inherit', env, windowsHide: true })",
-  "if (result.error) { process.stderr.write('ssh_pure: could not start ssh: ' + String(result.error.message || result.error) + '\\n'); process.exit(127) }",
-  "if (typeof result.status === 'number') process.exit(result.status)",
-  'process.exit(1)',
+  "using System;",
+  "using System.Collections.Generic;",
+  "using System.Diagnostics;",
+  "using System.Text;",
+  "using System.IO;",
+  "using System.Threading;",
+  "class Program {",
+  "  static string Quote(string arg) {",
+  "    var s = new StringBuilder();",
+  "    s.Append('\"');",
+  "    int backslashes = 0;",
+  "    foreach (char c in arg) {",
+  "      if (c == '\\\\') { backslashes++; }",
+  "      else if (c == '\"') {",
+  "        s.Append('\\\\', backslashes * 2 + 1);",
+  "        s.Append('\"');",
+  "        backslashes = 0;",
+  "      } else {",
+  "        if (backslashes > 0) { s.Append('\\\\', backslashes); backslashes = 0; }",
+  "        s.Append(c);",
+  "      }",
+  "    }",
+  "    if (backslashes > 0) s.Append('\\\\', backslashes * 2);",
+  "    s.Append('\"');",
+  "    return s.ToString();",
+  "  }",
+  "  static Thread StartPump(Stream source, Stream target) {",
+  "    var thread = new Thread(delegate() {",
+  "      try {",
+  "        var buffer = new byte[16384];",
+  "        int read;",
+  "        while ((read = source.Read(buffer, 0, buffer.Length)) > 0) {",
+  "          target.Write(buffer, 0, read);",
+  "          target.Flush();",
+  "        }",
+  "      } catch (Exception) { }",
+  "    });",
+  "    thread.IsBackground = true;",
+  "    thread.Start();",
+  "    return thread;",
+  "  }",
+  "  static int Main(string[] args) {",
+  "    try {",
+  "      if (args.Length < 1) throw new Exception(\"missing credential blob path\");",
+  "      string blobPath = args[0];",
+  "      var forwarded = new List<string>();",
+  "      for (int i = 1; i < args.Length; i++) {",
+  "        forwarded.Add(string.Equals(args[i], \"BatchMode=yes\", StringComparison.OrdinalIgnoreCase) ? \"BatchMode=no\" : args[i]);",
+  "      }",
+  "      var start = new ProcessStartInfo();",
+  "      start.FileName = \"ssh\";",
+  "      var command = new StringBuilder();",
+  "      foreach (var arg in forwarded) { if (command.Length > 0) command.Append(' '); command.Append(Quote(arg)); }",
+  "      start.Arguments = command.ToString();",
+  "      start.UseShellExecute = false;",
+  "      start.CreateNoWindow = true;",
+  "      start.RedirectStandardInput = true;",
+  "      start.RedirectStandardOutput = true;",
+  "      start.RedirectStandardError = true;",
+  "      string askpass = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, \"ssh-pure-askpass-v1.exe\");",
+  "      start.EnvironmentVariables[\"SSH_PURE_ASKPASS_BLOB\"] = blobPath;",
+  "      start.EnvironmentVariables[\"SSH_ASKPASS\"] = askpass;",
+  "      start.EnvironmentVariables[\"SSH_ASKPASS_REQUIRE\"] = \"force\";",
+  "      if (string.IsNullOrEmpty(start.EnvironmentVariables[\"DISPLAY\"])) start.EnvironmentVariables[\"DISPLAY\"] = \"ssh_pure:0\";",
+  "      using (var child = Process.Start(start)) {",
+  "        if (child == null) throw new Exception(\"ssh did not start\");",
+  "        var inputThread = new Thread(delegate() {",
+  "          try {",
+  "            using (var source = Console.OpenStandardInput())",
+  "            using (var target = child.StandardInput.BaseStream) {",
+  "              var buffer = new byte[16384];",
+  "              int count;",
+  "              while ((count = source.Read(buffer, 0, buffer.Length)) > 0) {",
+  "                target.Write(buffer, 0, count);",
+  "                target.Flush();",
+  "              }",
+  "            }",
+  "          } catch (Exception) { }",
+  "          finally { try { child.StandardInput.Close(); } catch (Exception) { } }",
+  "        });",
+  "        inputThread.IsBackground = true;",
+  "        inputThread.Start();",
+  "        var outputThread = StartPump(child.StandardOutput.BaseStream, Console.OpenStandardOutput());",
+  "        var errorThread = StartPump(child.StandardError.BaseStream, Console.OpenStandardError());",
+  "        child.WaitForExit();",
+  "        outputThread.Join();",
+  "        errorThread.Join();",
+  "        return child.ExitCode;",
+  "      }",
+  "    } catch (Exception error) {",
+  "      Console.Error.WriteLine(\"ssh_pure SSH wrapper: \" + error.Message);",
+  "      return 127;",
+  "    }",
+  "  }",
+  "}",
 ].join('\n')
 
 function credentialHelperPaths() {
@@ -80,13 +163,14 @@ function credentialHelperPaths() {
     dpapiScript: nodePath.join(dir, 'dpapi-protect.ps1'),
     askpassSource: nodePath.join(dir, ASKPASS_HELPER_NAME + '.cs'),
     askpassExe: nodePath.join(dir, ASKPASS_HELPER_NAME + '.exe'),
-    wrapperJs: nodePath.join(dir, 'ssh-wrapper.cjs'),
+    wrapperSource: nodePath.join(dir, SSH_WRAPPER_HELPER_NAME + '.cs'),
+    wrapperExe: nodePath.join(dir, SSH_WRAPPER_HELPER_NAME + '.exe'),
   }
 }
 
 function credentialHelperExists(paths) {
   const fsCore = nodeRequire('node:fs')
-  return [paths.dpapiScript, paths.askpassSource, paths.askpassExe, paths.wrapperJs].every((file) => fsCore.existsSync(file))
+  return [paths.dpapiScript, paths.askpassSource, paths.askpassExe, paths.wrapperSource, paths.wrapperExe].every((file) => fsCore.existsSync(file))
 }
 
 async function ensureCredentialHelpers() {
@@ -95,7 +179,7 @@ async function ensureCredentialHelpers() {
   await nodeFs.mkdir(paths.dir, { recursive: true })
   await nodeFs.writeFile(paths.dpapiScript, DPAPI_PROTECT_SOURCE, 'utf8')
   await nodeFs.writeFile(paths.askpassSource, ASKPASS_SOURCE, 'utf8')
-  await nodeFs.writeFile(paths.wrapperJs, SSH_WRAPPER_SOURCE, 'utf8')
+  await nodeFs.writeFile(paths.wrapperSource, SSH_WRAPPER_SOURCE, 'utf8')
   const fsCore = nodeRequire('node:fs')
   if (!fsCore.existsSync(paths.askpassExe)) {
     const windir = process.env.SystemRoot || process.env.WINDIR || 'C:/Windows'
@@ -113,6 +197,23 @@ async function ensureCredentialHelpers() {
     }
     const compiled = await nodeFs.stat(paths.askpassExe).catch(() => null)
     if (!compiled || compiled.size === 0) throw new Error('the ssh_pure password helper was not produced')
+  }
+  if (!fsCore.existsSync(paths.wrapperExe)) {
+    const windir = process.env.SystemRoot || process.env.WINDIR || 'C:/Windows'
+    const candidates = [
+      nodePath.join(windir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+      nodePath.join(windir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe'),
+    ]
+    const csc = candidates.find((candidate) => fsCore.existsSync(candidate))
+    if (!csc) throw new Error('Windows C# compiler csc.exe was not found; cannot prepare the SSH wrapper')
+    try {
+      execFileSync(csc, ['/nologo', '/target:exe', '/out:' + paths.wrapperExe, paths.wrapperSource], { encoding: 'utf8', windowsHide: true, stdio: 'pipe' })
+    } catch (error) {
+      const detail = error && error.stderr ? String(error.stderr).slice(0, 500) : describeError(error)
+      throw new Error('could not compile the ssh_pure SSH wrapper: ' + detail)
+    }
+    const compiledWrapper = await nodeFs.stat(paths.wrapperExe).catch(() => null)
+    if (!compiledWrapper || compiledWrapper.size === 0) throw new Error('the ssh_pure SSH wrapper was not produced')
   }
   return paths
 }
@@ -152,12 +253,8 @@ async function writePasswordEndpointWrapper(paths, serverId, endpointId, encrypt
   if (!isDpapiToken(encryptedPassword)) throw new Error('stored SSH password is not DPAPI-encrypted')
   const stem = serverId + '--' + endpointId
   const blobPath = nodePath.join(paths.dir, stem + '.dpapi')
-  const commandPath = nodePath.join(paths.dir, stem + '.cmd')
   await nodeFs.writeFile(blobPath, encryptedPassword.slice(DPAPI_PREFIX.length), 'utf8')
-  const command = ['@echo off', 'setlocal', 'set "ELECTRON_RUN_AS_NODE=1"', '"' + process.execPath + '" "' + paths.wrapperJs + '" "' + blobPath + '" %*', 'exit /b %ERRORLEVEL%'].join('\r\n')
-  await nodeFs.writeFile(commandPath, command, 'utf8')
-  const comspec = process.env.ComSpec || nodePath.join(process.env.SystemRoot || 'C:/Windows', 'System32', 'cmd.exe')
-  return [comspec, '/d', '/s', '/c', commandPath]
+  return [paths.wrapperExe, blobPath]
 }
 
 /** Drop DPAPI blobs and cmd wrappers for endpoints that were removed or switched back to legacy auth. */
@@ -185,7 +282,7 @@ const OFFICIAL_DAEMON_WIRE_VERSION = 15
 export const name = 'ssh_pure'
 export const inject = ['execHosts', 'toolExecHosts', 'agents', 'sessions', 'tools', 'workingDirectory', 'storageDomain', 'workspaceRegistry']
 
-const VERSION = '2.9.0'
+const VERSION = '2.10.0'
 const PREFIX = 'ssh-pure:'
 const LEGACY_HANDLE = 'ssh-pure'
 const STATUS_PATH = '/ssh-pure/status'
@@ -199,6 +296,9 @@ const WORKSPACE_DIRECTORY_PATH = '/ssh-pure/workspace-directory'
 const BINDING_DOMAIN = 'ssh_pure_workspaces'
 const LIST_LIMIT = 500
 const BODY_LIMIT = 262144
+// Password endpoints let the official provider download Node on first connect.
+// Its default 12 s total download budget aborts an otherwise healthy transfer.
+const PASSWORD_NODE_DOWNLOAD_TIMEOUT_MS = 60000
 // billion-context's context tools call its local proxy using the owning session
 // id; they do not use exec.host or exec.cwd. Its older tool definitions omit
 // DSH's host marker, so the execution-host registry would reject them as
@@ -1252,7 +1352,7 @@ export function apply(ctx, rawPluginConfig) {
       record.retryRequested = false
       record.retrying = true
       const timeout = record.phase === 'connected' ? runtimeConfig.probeTimeoutMs
-        : record.phase === 'connecting' ? runtimeConfig.initialTimeoutMs : runtimeConfig.reconnectTimeoutMs
+        : Math.max(runtimeConfig.initialTimeoutMs, runtimeConfig.reconnectTimeoutMs)
       let outcome
       try { outcome = await attempt(record, timeout) } finally { record.retrying = false }
       if (disposed) break
@@ -1332,6 +1432,11 @@ export function apply(ctx, rawPluginConfig) {
         if (record.password) {
           if (!credentialHelpers) credentialHelpers = await ensureCredentialHelpers()
           raw.ssh = await writePasswordEndpointWrapper(credentialHelpers, record.serverId, record.endpointId, record.password)
+          // The official provider's 12 s Node-download timeout is too short for a
+          // cold managed-runtime download on many links. Password-configured
+          // endpoints have no manual Node field, so give first-time provisioning
+          // enough time; the watchdog below allows the same bootstrap window.
+          raw.bootstrap = { node: { downloadTimeoutMs: PASSWORD_NODE_DOWNLOAD_TIMEOUT_MS } }
         } else {
           if (record.node) raw.node = record.node
           if (record.hostKey) raw.hostKeys = [record.hostKey]

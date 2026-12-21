@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.10.0 — 2026-12-21 — 密码端点连接与本地目录选择修复
+
+### 修复
+
+- **密码端点的 SSH 包装器改为原生 C# 进程**：2.9.0 的 Node 包装器要经 `.cmd` → `ELECTRON_RUN_AS_NODE` → `spawnSync` 启动，`cmd.exe` 转发多行探测命令时丢失内容，导致官方 provider 无法识别远端 Node 运行时。2.10.0 在首次保存密码时用系统自带的 .NET Framework `csc.exe` 编译插件生成的 `ssh-pure-ssh-wrapper-v2.exe` 与同名 `.cs` 到 `$DSH_HOME/ssh-pure/credential-helper`，每个密码端点直接以 `[wrapper.exe, <stem>.dpapi]` 作为官方支持的 `ssh` 命令前缀，不再生成逐端点 `.cmd` 或 `ssh-wrapper.cjs`。包装器按 Windows argv 规则引用参数后直接启动 `ssh`；输入、标准输出和标准错误由独立线程循环转发并在每次写入后 Flush，不再等标准输入 EOF 才把密码提示交给 ssh。它只把 `BatchMode=yes` 换成 `BatchMode=no` 并设置 `SSH_ASKPASS`；密码仍只由 DPAPI 密文经 askpass 解密后交付，不进入命令行或日志。
+- **首次连接的时间预算**：密码端点没有手填 Node 路径，官方 provider 会下载托管 Node。默认 12 秒的下载超时对冷下载太短，现仅对密码端点设置 `raw.bootstrap.node.downloadTimeoutMs = 60000`；watchdog 对 `connecting` 与 `disconnected` 后重连统一使用 `max(initialTimeoutMs, reconnectTimeoutMs)`（默认 90 秒），不再在第一次失败后把下一次尝试缩到 30 秒。
+- **本地「修改目录」改用 DSH 官方目录入口**：DSH 0.3.0-rc.4 的本地 Windows 后端选用原生目录选择器，不再提供 `listDirectory`，旧客户端却仍把它作为 `directory.browser.dialog` 的必需回调。`client.js` 现在仅对本地会话调用 `renderFactorySlot('directory.browser', { open, busy, onPicked, onCancel, onError })`，让 DSH 自己的组合流程打开目录选择器；选择结果仍提交 `POST /ssh-pure/local-directory`，由 `workingDirectory.set` 校验。远程会话继续用 ssh_pure 的远端浏览和输入对话框；本地不再调用 `uiWorkspace.listDirectory`。
+- `index.js`、`client.js`、`package.json` 同步为 2.10.0；README 的版本概览、功能、目录选择、认证助手与兼容性说明同步更新。
+
+### 验证
+
+- `node --check index.js`、`node --check client.js`、JSON 解析和 `git diff --check` 通过。经 DSH 插件管理器重新启用并加载 2.10.0 后，真实宿主状态为 `version: 2.10.0`、`blockedSteps: 0`、`remoteBash.state: "ready"`、`contextTools.independent` 包含全部六项；`ssh-pure:dongubuntu:tailscale` 为 `connected`（`remoteHome: /home/dong`、`lastError: null`），同一轮 `ssh-pure:dongubuntu:linear` 为外部网络连接超时。
+- **真实 DSH 远端执行**：把当前会话显式选到 Tailscale 端点后，下一轮 PTC 用 `tools.bash` 在该会话执行 `printf ...; pwd; echo ...`，退出码 0，输出包含 `remote-proof:dongUbuntu:dong:x86_64`、`/home/dong` 和确认标记，沙箱回执为 `remote: true`。随后立即通过选择接口切回本地，状态中该会话不再属于远端选择，原有会话和绑定未改。
+- **密码认证独立探针**：直接以最终 `ssh-pure-ssh-wrapper-v2.exe`、已保存的 Tailscale DPAPI 密文和 `-F NUL -o PubkeyAuthentication=no -o PreferredAuthentications=password -o BatchMode=no` 执行，退出码 0，输出 `SSH_PASSWORD_AUTH_PROBE_OK`；SSH verbose 显示 `Next authentication method: password` 和 `Authenticated ... using "password"`。DSH 的 live 连接按本机 OpenSSH 配置优先协商了已有的 publickey；这里另行验证了同一份保存密码走 askpass 的路径。
+- 远端 `~/.cache/dsh/daemon/node` 在较早的放宽超时尝试中已生成 Node 24.22.3 缓存，2.10.0 的连接复用了它；本轮没有清空缓存重做冷下载计时。DSH 客户端已语法检查并随重载加载，但当前环境没有浏览器自动化权限，本地原生目录选择器没有做界面目视验收。
+
 ## 2.9.0 — 2026-12-20 — 设置页重试与紧凑布局
 
 ### 新增与修改
