@@ -1,11 +1,11 @@
 {
   "name": "ssh_pure",
-  "version": "2.10.0",
+  "version": "2.11.0",
   "private": true,
   "type": "module",
   "license": "MIT",
   "author": "ssh_pure contributors",
-  "description": "Vibe-coded DSH 0.3.x plugin for explicit per-session SSH execution, multiple endpoints per server, remembered per-workspace bindings, remote directory browsing and workspace creation, a unified local/remote change-directory dialog, workspace path changes from the workspace context menu, context tool host compatibility, remote bash, Windows DPAPI-encrypted password settings with a native SSH wrapper, compact settings with manual endpoint retry, and endpoint-isolated fail-closed safeguards.",
+  "description": "Vibe-coded DSH 0.4.x plugin for explicit per-session SSH execution, multiple endpoints per server, remembered per-workspace bindings, remote directory browsing, workspace path changes, remote bash, Windows DPAPI-encrypted password settings, and endpoint-isolated fail-closed safeguards.",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -30,7 +30,7 @@
     "package.json"
   ],
   "engines": {
-    "dsh": ">=0.3.0-rc.3 <0.4.0"
+    "dsh": ">=0.4.0-rc.1 <0.5.0"
   },
   "dsh": {
     "bundle": {

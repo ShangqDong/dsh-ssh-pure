@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.11.0 — 2026-12-27 — 适配 DSH 0.4.0-rc.1
+
+### 变更
+
+- 将已移除的 `@deepseek-ai/dsh-tool-exec-host` 和 `toolExecHosts` 替换为 `@deepseek-ai/dsh-exec-host-policy` 和 `execHostPolicy`。引擎范围调整为 `>=0.4.0-rc.1 <0.5.0`。
+- 每个会话只授权当前主机。重载时恢复已有远程会话的授权，失效端点保持阻止状态。切换主机前在目标端执行 `realpath` 和 `stat`，切换失败时恢复原授权。
+- 远程会话提示中列出 SSH 主机和目录。切换后拒绝仍指向原主机或原目录的工具调用。
+- 通过 `workspace.defaultEnvironmentId` 和 `workspaceRegistry.environments.mainDirectory()` 获取工作区主目录，用 `workspace.sessionIds` 确定会话归属。保留三个新建工作区入口，编辑已有工作区的本地目录仍由 DSH 处理。
+- 精简 README，保留功能、安装与使用、兼容性和最近三版概览。
+
+### 验证
+
+- 在 Windows 版 DSH `0.4.0-rc.1` 通过插件管理器重载，两个 SSH 端点均恢复连接，远端 `bash` 就绪，六个上下文工具可用。重连期间原远程会话被阻止，恢复后自动解锁。原有会话选择和工作区绑定保持一致。
+- 用独立工具调用在 Linux 的 `/tmp` 执行 `bash` 并读取 `/proc/sys/kernel/ostype`。切换同一服务器的 IP 时保留目录，指定无效目录时保留原选择。
+
 ## 2.10.0 — 2026-12-21 — 密码端点连接与本地目录选择修复
 
 ### 修复

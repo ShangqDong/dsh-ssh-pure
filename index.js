@@ -280,9 +280,9 @@ const V8_COMPAT_KEY = Symbol.for('ssh_pure.v8WireCompatibility.v1')
 const OFFICIAL_DAEMON_WIRE_VERSION = 15
 
 export const name = 'ssh_pure'
-export const inject = ['execHosts', 'toolExecHosts', 'agents', 'sessions', 'tools', 'workingDirectory', 'storageDomain', 'workspaceRegistry']
+export const inject = ['execHosts', 'execHostPolicy', 'agents', 'sessions', 'tools', 'systemPrompt', 'workingDirectory', 'storageDomain', 'workspaceRegistry']
 
-const VERSION = '2.10.0'
+const VERSION = '2.11.0'
 const PREFIX = 'ssh-pure:'
 const LEGACY_HANDLE = 'ssh-pure'
 const STATUS_PATH = '/ssh-pure/status'
@@ -464,6 +464,10 @@ function asRemoteDirectory(value) {
   return cwd
 }
 
+function isSshHandle(id) {
+  return typeof id === 'string' && (id === LEGACY_HANDLE || id.startsWith(PREFIX))
+}
+
 function sameRemoteDirectory(left, right) {
   if (typeof left !== 'string' || typeof right !== 'string') return false
   const trim = (value) => value.length > 1 ? (value.replace(/\/+$/, '') || '/') : value
@@ -626,6 +630,7 @@ export function apply(ctx, rawPluginConfig) {
   let reconciling = false
   const bindings = new Map()
   const autoErrors = new Map()
+  const selecting = new Set()
   // Workspaces whose saved remote directory is being changed. Reconciliation
   // and session selection changes skip these until the update commits or rolls back.
   const workspaceDirectoryUpdates = new Set()
@@ -800,6 +805,46 @@ export function apply(ctx, rawPluginConfig) {
     }
   }
 
+  function selectionOf(session) {
+    const current = ctx.execHostPolicy.currentHost(session)
+    if (current.kind === 'local') return undefined
+    return { host: current.id, cwd: current.cwd }
+  }
+
+  // DSH 0.4 persists the allowlist separately from the selected host. Older
+  // sessions can already have a remote cwd but still allow only local calls.
+  function restoreHostPolicy(session) {
+    const policy = ctx.execHostPolicy
+    const current = policy.currentHost(session)
+    const ours = (host) => host.kind === 'exec-host' && isSshHandle(host.id)
+    const allowed = policy.allowedHosts(session)
+    const localWithSshAccess = current.kind === 'local' && allowed.some(ours) && allowed.every(host => host.kind === 'local' || ours(host))
+    if (ours(current) || localWithSshAccess) {
+      policy.setAllowedHosts(session, [current])
+    }
+  }
+
+  // Only commit a directory already checked on its SSH host, or restore a
+  // previous selection. DSH requires the target to be allowed before switching.
+  async function setSelection(session, selection) {
+    const agent = ctx.agents.get(session.id)
+    if (!agent) throw httpError(409, 'session has no live agent')
+    if (disposed) throw httpError(503, 'ssh_pure is shutting down')
+    const policy = ctx.execHostPolicy
+    const previous = policy.allowedHosts(session)
+    const target = selection
+      ? { kind: 'exec-host', id: selection.host, cwd: selection.cwd }
+      : { kind: 'local' }
+    policy.setAllowedHosts(session, [target])
+    try {
+      await policy.setCurrentHost(agent, target, lifetime.signal)
+    } catch (error) {
+      policy.setAllowedHosts(session, previous)
+      throw error
+    }
+    return selectionOf(session)
+  }
+
   // workspace-root/change events keep the chosen host cwd in the session log.
   // For local -> remote round trips or endpoint switches, recover the most
   // recent directory explicitly used on this same server and session.
@@ -825,7 +870,7 @@ export function apply(ctx, rawPluginConfig) {
   async function chooseRemoteCwd(session, record, requestedCwd) {
     if (requestedCwd !== null) return { cwd: requestedCwd, source: 'requested' }
     let current = null
-    try { current = ctx.toolExecHosts.selectionOf(session) } catch {}
+    try { current = selectionOf(session) } catch {}
     const currentRecord = current ? byHandle.get(current.host) : null
     if (currentRecord && currentRecord.serverId === record.serverId) {
       const currentCwd = asRemoteDirectory(current.cwd)
@@ -863,6 +908,8 @@ export function apply(ctx, rawPluginConfig) {
     const canonical = await host.fs.realpath(request.path)
     const info = await host.fs.stat(canonical)
     if (!info.isDirectory()) throw new Error('not a directory: ' + request.path)
+    // A selection needs realpath and stat only, even for a large project.
+    if (request.limit === 0) return { path: canonical, crumbs: [], entries: [], truncated: false }
     const raw = await host.fs.readdir(canonical, { withFileTypes: true })
     const names = raw.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort((a, b) => a < b ? -1 : a > b ? 1 : 0)
     const limit = Math.max(1, Math.min(2000, Number(request.limit) || 500))
@@ -888,7 +935,7 @@ export function apply(ctx, rawPluginConfig) {
     },
   })
 
-  async function requestRemoteListing(record, inputPath) {
+  async function requestRemoteListing(record, inputPath, limit = LIST_LIMIT) {
     if (record.phase !== 'connected') throw httpError(409, 'endpoint is not connected: ' + record.handle)
     const raw = inputPath === undefined || inputPath === null || inputPath === '' ? (record.remoteHome || record.defaultCwd) : inputPath
     if (typeof raw !== 'string') throw httpError(400, 'path must be a string')
@@ -901,7 +948,7 @@ export function apply(ctx, rawPluginConfig) {
     const timeoutMs = Math.max(5000, Math.min(30000, runtimeConfig.probeTimeoutMs * 2))
     const timer = setTimeout(() => controller.abort(new Error('ssh_pure remote directory request timed out')), timeoutMs)
     try {
-      const listing = await listRemoteDirectories(record.handle, { path, limit: LIST_LIMIT }, { signal: controller.signal })
+      const listing = await listRemoteDirectories(record.handle, { path, limit }, { signal: controller.signal })
       if (record.remoteHome) listing.home = record.remoteHome
       return listing
     } catch (error) {
@@ -912,6 +959,12 @@ export function apply(ctx, rawPluginConfig) {
       lifetime.signal.removeEventListener('abort', onLifetime)
       activeAttempts.delete(controller)
     }
+  }
+
+  async function checkedRemotePath(record, cwd) {
+    const { path } = await requestRemoteListing(record, cwd, 0)
+    if (record.phase !== 'connected') throw httpError(409, 'endpoint is not connected: ' + record.handle)
+    return path
   }
 
   function bindingHandle(binding) {
@@ -929,6 +982,11 @@ export function apply(ctx, rawPluginConfig) {
       if (ids.some((candidate) => String(candidate) === id)) return workspace
     }
     return null
+  }
+
+  function workspaceMainDirectory(workspace) {
+    if (!workspace) return null
+    return ctx.workspaceRegistry.environments.mainDirectory(workspace.defaultEnvironmentId)
   }
 
   function bindingEligible(binding, session) {
@@ -979,7 +1037,7 @@ export function apply(ctx, rawPluginConfig) {
         const session = ctx.sessions.get(sessionId)
         if (!session) continue
         let selection = null
-        try { selection = ctx.toolExecHosts.selectionOf(session) } catch {}
+        try { selection = selectionOf(session) } catch {}
         if (!selection || !byHandle.has(selection.host)) continue
         const cwd = asRemoteDirectory(selection.cwd)
         if (cwd) chosen = { host: selection.host, cwd }
@@ -991,7 +1049,7 @@ export function apply(ctx, rawPluginConfig) {
         const session = ctx.sessions.get(sessionId)
         if (!session) continue
         let selection = null
-        try { selection = ctx.toolExecHosts.selectionOf(session) } catch {}
+        try { selection = selectionOf(session) } catch {}
         if (selection && selection.host === chosen.host && sameRemoteDirectory(selection.cwd, chosen.cwd)) claimedSessionIds.push(String(session.id))
       }
       try {
@@ -1047,7 +1105,7 @@ export function apply(ctx, rawPluginConfig) {
           const session = ctx.sessions.get(sessionId)
           if (!session) continue
           let selection = null
-          try { selection = ctx.toolExecHosts.selectionOf(session) } catch { continue }
+          try { selection = selectionOf(session) } catch { continue }
           if (selection) continue
           if (!bindingEligible(binding, session)) continue
           const sid = String(session.id)
@@ -1058,8 +1116,12 @@ export function apply(ctx, rawPluginConfig) {
           if (record.phase !== 'connected') continue
           const previousError = autoErrors.get(sid)
           if (previousError && Date.now() - previousError.at < Math.max(500, runtimeConfig.retryMs)) continue
+          if (selecting.has(sid) || !ctx.agents.get(session.id)) continue
+          selecting.add(sid)
           try {
-            const selected = await ctx.toolExecHosts.set(session, { host: record.handle, cwd: binding.cwd })
+            const cwd = await checkedRemotePath(record, binding.cwd)
+            if (bindings.get(workspaceId) !== binding || selectionOf(session)) continue
+            const selected = await setSelection(session, { host: record.handle, cwd })
             if (disposed) return
             if (!selected || selected.host !== record.handle) throw new Error('the session did not retain the remembered ssh_pure endpoint')
             autoErrors.delete(sid)
@@ -1074,6 +1136,8 @@ export function apply(ctx, rawPluginConfig) {
             const message = describeError(error)
             autoErrors.set(sid, { message, at: Date.now() })
             log('warn', 'remembered workspace binding could not be applied to session ' + sid + ': ' + message)
+          } finally {
+            selecting.delete(sid)
           }
         }
       }
@@ -1182,7 +1246,7 @@ export function apply(ctx, rawPluginConfig) {
     }
     for (const agent of agents) {
       let selection
-      try { selection = ctx.toolExecHosts.selectionOf(agent.session) } catch { continue }
+      try { selection = selectionOf(agent.session) } catch { continue }
       let bound = Boolean(selection && selection.host === handle)
       if (!bound) {
         const route = routeFor(agent.session)
@@ -1213,7 +1277,7 @@ export function apply(ctx, rawPluginConfig) {
 
   function routeFor(session) {
     let selection
-    try { selection = ctx.toolExecHosts.selectionOf(session) } catch (error) {
+    try { selection = selectionOf(session) } catch (error) {
       return { managed: true, blocked: true, reason: 'stale', message: describeError(error) }
     }
     if (!selection) {
@@ -1231,8 +1295,8 @@ export function apply(ctx, rawPluginConfig) {
     const host = selection.host
     if (typeof host !== 'string') return { managed: false, blocked: false }
     const record = byHandle.get(host)
-    if (record) return { managed: true, blocked: record.phase !== 'connected', reason: record.phase, record }
-    if (host === LEGACY_HANDLE || host.startsWith(PREFIX)) {
+    if (record) return { managed: true, blocked: record.phase !== 'connected', reason: record.phase, record, cwd: selection.cwd }
+    if (isSshHandle(host)) {
       return { managed: true, blocked: true, reason: 'stale' }
     }
     return { managed: false, blocked: false }
@@ -1249,14 +1313,41 @@ export function apply(ctx, rawPluginConfig) {
     return 'ssh_pure: 该会话绑定到了已不存在的 ssh_pure 端点，请重新选择端点，消息未发送。'
   }
 
-  function canAdmit(session) {
-    const route = routeFor(session)
-    if (!route.managed || !route.blocked) return null
-    return blockedMessage(route.reason, route)
+  function canAdmit(session, route = routeFor(session)) {
+    if (selecting.has(String(session.id))) return 'ssh_pure: 正在切换会话执行主机，请稍后重试。'
+    return route.blocked ? blockedMessage(route.reason, route) : null
   }
+
+  // Nested calls inherit the host and cwd of the original run_code, even
+  // after a switch. Reject that stale target before the tool runs.
+  ctx.tools.guard(({ agent, definition, host }) => {
+    if (!agent || definition?.host === 'independent' || definition?.host === 'explicit') return
+    const route = routeFor(agent.session)
+    const denial = canAdmit(agent.session, route)
+    if (denial) return denial
+    if (route.managed ? host?.id !== route.record.handle || host?.cwd !== route.cwd : isSshHandle(host?.id)) {
+      return 'ssh_pure: 会话主机或工作目录已改变，请在新的工具调用中重试。'
+    }
+  })
+
+  // The built-in host prompt is hidden when only one machine is allowed.
+  ctx.systemPrompt.context({
+    name: 'ssh_pure:remote',
+    order: ctx.systemPrompt.getContextOrder('WORKING_DIRECTORY') + 1,
+    required: true,
+    interpolate: false,
+    text: ({ agent }) => {
+      if (!agent) return ''
+      const selection = selectionOf(agent.session)
+      if (!isSshHandle(selection?.host)) return ''
+      return 'SSH host ' + JSON.stringify(selection.host) + ', remote directory ' + JSON.stringify(selection.cwd) +
+        '. Use the bound file tools and bash for all project work. The run_code JavaScript process is local. Do not use local Node.js APIs or local paths for remote work.'
+    },
+  })
 
   function installGuard(agent) {
     if (disposed || guardRecords.has(agent)) return
+    restoreHostPolicy(agent.session)
     const methods = {}
     for (const method of ['followup', 'steer', 'inject']) {
       const original = agent[method]
@@ -1374,26 +1465,6 @@ export function apply(ctx, rawPluginConfig) {
     }
   }
 
-  async function migrateLegacySelections() {
-    let sessions = []
-    try { sessions = ctx.sessions.list() } catch (error) {
-      log('warn', 'could not enumerate sessions for legacy migration: ' + describeError(error))
-      return
-    }
-    for (const session of sessions) {
-      if (disposed) return
-      let selection
-      try { selection = ctx.toolExecHosts.selectionOf(session) } catch { continue }
-      if (!selection || selection.host !== LEGACY_HANDLE) continue
-      try {
-        await ctx.toolExecHosts.set(session, undefined)
-        log('info', 'v1 legacy selection restored to local for session ' + String(session.id))
-      } catch (error) {
-        log('warn', 'v1 legacy selection could not be restored for session ' + String(session.id) + ': ' + describeError(error))
-      }
-    }
-  }
-
   async function startRuntime() {
     await initializeWorkspaceBindings()
     if (disposed) return
@@ -1410,14 +1481,10 @@ export function apply(ctx, rawPluginConfig) {
       const message = 'could not load @deepseek-ai/dsh-exec-host-ssh: ' + describeError(error)
       for (const record of endpoints) {
         record.registrationError = message
-        record.phase = 'disconnected'
-        record.changedAt = Date.now()
-        record.lastError = message
+        markDisconnected(record, message)
       }
       return
     }
-    if (disposed) return
-    await migrateLegacySelections()
     if (disposed) return
     try {
       const active = new Set(endpoints.filter((record) => record.password).map((record) => record.serverId + '--' + record.endpointId))
@@ -1491,12 +1558,9 @@ export function apply(ctx, rawPluginConfig) {
   function selectionStatus(selection) {
     if (!selection) return null
     const host = selection.host
-    if (host === LEGACY_HANDLE) return { handle: host, cwd: selection.cwd, blocked: true, reason: 'stale', phase: 'stale' }
+    if (!isSshHandle(host)) return null
     const record = byHandle.get(host)
-    if (!record) {
-      if (typeof host === 'string' && host.startsWith(PREFIX)) return { handle: host, cwd: selection.cwd, blocked: true, reason: 'stale', phase: 'stale' }
-      return null
-    }
+    if (!record) return { handle: host, cwd: selection.cwd, blocked: true, reason: 'stale', phase: 'stale' }
     return {
       handle: record.handle,
       cwd: selection.cwd,
@@ -1518,7 +1582,7 @@ export function apply(ctx, rawPluginConfig) {
     try { list = ctx.sessions.list() } catch {}
     for (const session of list) {
       let selection
-      try { selection = ctx.toolExecHosts.selectionOf(session) } catch { continue }
+      try { selection = selectionOf(session) } catch { continue }
       const status = selectionStatus(selection)
       if (status !== null) sessions[String(session.id)] = status
     }
@@ -1553,7 +1617,7 @@ export function apply(ctx, rawPluginConfig) {
       try { workspace = ctx.workspaceRegistry.get(workspaceId) } catch {}
       const record = byHandle.get(bindingHandle(binding)) || null
       workspaceBindings.push({
-        workspaceId, title: workspace ? workspace.title : null, path: workspace ? workspace.path : null,
+        workspaceId, title: workspace ? workspace.title : null, path: workspaceMainDirectory(workspace),
         handle: bindingHandle(binding), serverId: binding.serverId, endpointId: binding.endpointId,
         serverName: record ? record.serverName : null, endpointLabel: record ? record.label : null,
         address: record ? record.address : null,
@@ -1737,6 +1801,7 @@ export function apply(ctx, rawPluginConfig) {
     if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
       return sendJson(res, 415, { ok: false, error: 'content-type must be application/json' }, req.method)
     }
+    let changingId
     try {
       const body = await readJsonBody(req)
       if (!isObject(body)) throw httpError(400, 'body must be a JSON object')
@@ -1749,8 +1814,11 @@ export function apply(ctx, rawPluginConfig) {
         throw httpError(409, 'a workspace path change is in progress for this session; try again when it finishes')
       }
       if (!hasOwn(body, 'endpoint')) throw httpError(400, 'endpoint is required (a handle or null for local)')
+      if (selecting.has(sessionId)) throw httpError(409, 'this session is already switching hosts')
+      selecting.add(sessionId)
+      changingId = sessionId
       if (body.endpoint === null) {
-        await ctx.toolExecHosts.set(session, undefined)
+        await setSelection(session, undefined)
         let workspaceUnbound = null
         let bindingWarning = null
         try { workspaceUnbound = await forgetWorkspaceSelection(session) } catch (error) {
@@ -1772,9 +1840,9 @@ export function apply(ctx, rawPluginConfig) {
       }
       const choice = await chooseRemoteCwd(session, record, requestedCwd)
       if (!choice) throw httpError(409, 'this endpoint has no default remote directory yet')
-      let selected
+      let cwd
       try {
-        selected = await ctx.toolExecHosts.set(session, { host: record.handle, cwd: choice.cwd })
+        cwd = await checkedRemotePath(record, choice.cwd)
       } catch (error) {
         // A recorded default can point to a directory that was moved or removed.
         // For an inferred (not user-supplied) path, fall back to this server's
@@ -1787,15 +1855,16 @@ export function apply(ctx, rawPluginConfig) {
         let recovered = null
         for (const fallback of fallbackCandidates) {
           try {
-            recovered = await ctx.toolExecHosts.set(session, { host: record.handle, cwd: fallback })
+            recovered = await checkedRemotePath(record, fallback)
             log('warn', 'inferred directory ' + choice.cwd + ' was unusable for session ' + sessionId + '; using ' + fallback + ' instead: ' + describeError(error))
             break
           } catch (fallbackError) { lastError = fallbackError }
         }
         if (!recovered) throw lastError
-        selected = recovered
+        cwd = recovered
         choice.source = 'default-fallback'
       }
+      const selected = await setSelection(session, { host: record.handle, cwd })
       if (!selected || selected.host !== record.handle) throw httpError(409, 'the session did not retain the selected ssh_pure endpoint')
       log('info', 'session ' + sessionId + ' -> ' + record.handle + ' cwd ' + selected.cwd + ' (' + choice.source + ')')
       let workspaceBinding = null
@@ -1815,6 +1884,8 @@ export function apply(ctx, rawPluginConfig) {
     } catch (error) {
       if (!error.httpStatus) log('warn', 'selection change failed: ' + describeError(error))
       return sendJson(res, error.httpStatus || 409, { ok: false, error: describeError(error) }, req.method)
+    } finally {
+      if (changingId) selecting.delete(changingId)
     }
   }
 
@@ -1832,8 +1903,9 @@ export function apply(ctx, rawPluginConfig) {
       const session = ctx.sessions.get(sessionId)
       if (!session) throw httpError(404, 'session not found: ' + sessionId)
       if (typeof body.path !== 'string' || body.path.length === 0) throw httpError(400, 'path is required')
+      if (selecting.has(sessionId)) throw httpError(409, 'this session is switching hosts')
       let selection = null
-      try { selection = ctx.toolExecHosts.selectionOf(session) } catch (error) {
+      try { selection = selectionOf(session) } catch (error) {
         throw httpError(409, 'cannot change the local directory while the session selection is unavailable: ' + describeError(error))
       }
       if (selection) throw httpError(409, 'switch this session to local before changing its local working directory')
@@ -1886,19 +1958,19 @@ export function apply(ctx, rawPluginConfig) {
       if (!record) throw httpError(404, 'unknown ssh_pure endpoint: ' + body.endpoint)
       const requestedCwd = asRemoteDirectory(body.cwd)
       if (!requestedCwd) throw httpError(400, 'cwd must be an absolute POSIX path without control characters')
-      const listing = await requestRemoteListing(record, requestedCwd)
-      let title = listing.path === '/' ? 'SSH /' : (listing.path.split('/').filter(Boolean).pop() || 'SSH workspace')
+      const remotePath = await checkedRemotePath(record, requestedCwd)
+      let title = remotePath === '/' ? 'SSH /' : (remotePath.split('/').filter(Boolean).pop() || 'SSH workspace')
       if (body.title !== undefined && body.title !== null && typeof body.title !== 'string') throw httpError(400, 'title must be a string')
       if (typeof body.title === 'string' && body.title.trim()) title = cleanText(body.title, 'workspace title', 120, true)
       for (const [workspaceId, binding] of bindings.entries()) {
-        if (bindingHandle(binding) !== record.handle || !sameRemoteDirectory(binding.cwd, listing.path)) continue
+        if (bindingHandle(binding) !== record.handle || !sameRemoteDirectory(binding.cwd, remotePath)) continue
         let existing = null
         try { existing = ctx.workspaceRegistry.get(workspaceId) } catch {}
         if (!existing) continue
         scheduleWorkspaceReconcile(0)
         return sendJson(res, 200, {
           ok: true, existing: true,
-          workspace: { workspaceId: String(existing.id), path: existing.path, title: existing.title },
+          workspace: { workspaceId: String(existing.id), path: workspaceMainDirectory(existing), title: existing.title },
           binding,
         }, req.method)
       }
@@ -1908,14 +1980,14 @@ export function apply(ctx, rawPluginConfig) {
       await nodeFs.mkdir(anchor, { recursive: false })
       createdWorkspace = await ctx.workspaceRegistry.create(anchor, title)
       const binding = await storeBinding(String(createdWorkspace.id), {
-        serverId: record.serverId, endpointId: record.endpointId, cwd: listing.path,
+        serverId: record.serverId, endpointId: record.endpointId, cwd: remotePath,
         boundAt: Date.now(), updatedAt: Date.now(), claimedSessionIds: [],
       })
-      log('info', 'created remote workspace ' + String(createdWorkspace.id) + ' from ' + record.handle + ' ' + listing.path)
+      log('info', 'created remote workspace ' + String(createdWorkspace.id) + ' from ' + record.handle + ' ' + remotePath)
       scheduleWorkspaceReconcile(0)
       return sendJson(res, 200, {
         ok: true,
-        workspace: { workspaceId: String(createdWorkspace.id), path: createdWorkspace.path, title: createdWorkspace.title },
+        workspace: { workspaceId: String(createdWorkspace.id), path: workspaceMainDirectory(createdWorkspace), title: createdWorkspace.title },
         binding,
       }, req.method)
     } catch (error) {
@@ -1969,9 +2041,8 @@ export function apply(ctx, rawPluginConfig) {
       workspace = ctx.workspaceRegistry.get(workspaceId)
       if (!workspace) throw httpError(404, 'workspace not found: ' + workspaceId)
       const expectedBinding = binding
-      const listing = await requestRemoteListing(record, requestedPath)
+      const remotePath = await checkedRemotePath(record, requestedPath)
       if (bindings.get(workspaceId) !== expectedBinding) throw httpError(409, 'the workspace binding changed while its path was being checked; try again')
-      if (record.phase !== 'connected') throw httpError(409, 'endpoint is not connected: ' + record.handle)
       if (disposed || lifetime.signal.aborted) throw httpError(503, 'ssh_pure is shutting down')
 
       // This is a workspace default for the bound endpoint. Sessions currently
@@ -1982,10 +2053,11 @@ export function apply(ctx, rawPluginConfig) {
       const missingSessionIds = []
       for (const rawId of Array.from(workspace.sessionIds || [])) {
         const sessionId = String(rawId)
+        if (selecting.has(sessionId)) throw httpError(409, 'a session in this workspace is switching hosts')
         const session = ctx.sessions.get(sessionId)
-        if (!session) { missingSessionIds.push(sessionId); continue }
+        if (!session || !ctx.agents.get(sessionId)) { missingSessionIds.push(sessionId); continue }
         let selection = null
-        try { selection = ctx.toolExecHosts.selectionOf(session) } catch { skippedSessionIds.push(sessionId); continue }
+        try { selection = selectionOf(session) } catch { skippedSessionIds.push(sessionId); continue }
         if (selection) {
           if (selection.host === record.handle) {
             targets.push({ session, previous: { host: selection.host, cwd: selection.cwd } })
@@ -1999,7 +2071,7 @@ export function apply(ctx, rawPluginConfig) {
       let committed = false
       try {
         for (const target of targets) {
-          const selected = await ctx.toolExecHosts.set(target.session, { host: record.handle, cwd: listing.path })
+          const selected = await setSelection(target.session, { host: record.handle, cwd: remotePath })
           if (!selected || selected.host !== record.handle) throw new Error('a session did not retain the workspace ssh_pure endpoint')
           applied.push(target)
           if (disposed || lifetime.signal.aborted) throw httpError(503, 'ssh_pure is shutting down')
@@ -2009,13 +2081,13 @@ export function apply(ctx, rawPluginConfig) {
         const claimed = new Set(expectedBinding.claimedSessionIds)
         for (const target of applied) claimed.add(String(target.session.id))
         const saved = await storeBinding(workspaceId, {
-          ...expectedBinding, cwd: listing.path, updatedAt: Date.now(), claimedSessionIds: Array.from(claimed),
+          ...expectedBinding, cwd: remotePath, updatedAt: Date.now(), claimedSessionIds: Array.from(claimed),
         })
         committed = true
         for (const target of applied) autoErrors.delete(String(target.session.id))
-        log('info', 'workspace ' + workspaceId + ' directory -> ' + record.handle + ' ' + listing.path + ' (' + applied.length + ' session(s) updated)')
+        log('info', 'workspace ' + workspaceId + ' directory -> ' + record.handle + ' ' + remotePath + ' (' + applied.length + ' session(s) updated)')
         return sendJson(res, 200, {
-          ok: true, workspaceId, path: listing.path, previousPath: expectedBinding.cwd,
+          ok: true, workspaceId, path: remotePath, previousPath: expectedBinding.cwd,
           updatedSessionIds: applied.map((target) => String(target.session.id)),
           skippedSessionIds, missingSessionIds, binding: saved,
         }, req.method)
@@ -2025,11 +2097,11 @@ export function apply(ctx, rawPluginConfig) {
         for (const target of applied.slice().reverse()) {
           try {
             if (target.previous) {
-              const restored = await ctx.toolExecHosts.set(target.session, target.previous)
+              const restored = await setSelection(target.session, target.previous)
               if (!restored || restored.host !== target.previous.host) throw new Error('the original execution host was not restored')
             } else {
-              await ctx.toolExecHosts.set(target.session, undefined)
-              if (ctx.toolExecHosts.selectionOf(target.session)) throw new Error('the original local selection was not restored')
+              await setSelection(target.session, undefined)
+              if (selectionOf(target.session)) throw new Error('the original local selection was not restored')
             }
           } catch (rollbackError) {
             const detail = String(target.session.id) + ': ' + describeError(rollbackError)

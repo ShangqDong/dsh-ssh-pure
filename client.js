@@ -1109,6 +1109,7 @@ window.__ModuleLoader__.load({
             )
           )
         }
+        // Leave workspace.dialogs.directoryFlow to DSH. It adds a local folder to an existing workspace.
         const directoryFlowHoles = ['conversation.hero.workspace.directoryFlow', 'sidebar.workspaces.directoryFlow', 'workspace.picker.directoryFlow']
 
         function DirectoryFlow(props) {
