@@ -1124,9 +1124,9 @@ window.__ModuleLoader__.load({
           const [cwd, setCwd] = React.useState('')
           const [working, setWorking] = React.useState(false)
           const [error, setError] = React.useState('')
-          let selectedEndpoint = null
-          for (const item of connected) { if (item.handle === endpoint) selectedEndpoint = item }
-          if (!selectedEndpoint && connected.length > 0) selectedEndpoint = connected[0]
+          // Only default an empty selection. A disconnect must not move a picked path to another host.
+          const selectedEndpoint = endpoint ? endpoints.find((item) => item.handle === endpoint) : connected[0]
+          const endpointReady = selectedEndpoint && selectedEndpoint.connected === true
           const wasOpenRef = React.useRef(false)
           const workingRef = React.useRef(false)
           const generationRef = React.useRef(0)
@@ -1158,6 +1158,13 @@ window.__ModuleLoader__.load({
             setCwd(selectedEndpoint.remoteHome || '')
           }, [open, mode, endpoint, selectedEndpoint ? selectedEndpoint.handle : ''])
 
+          // DSH resets the browser when listDirectory changes. Keep it stable across status polls.
+          const listDirectory = React.useCallback((path, signal) => {
+            if (!endpoint) return Promise.reject(new Error(t('directoryFlow.chooseEndpoint')))
+            const payload = path ? { endpoint, path } : { endpoint }
+            return postJson(BROWSE_PATH, payload, signal).then((body) => body.listing)
+          }, [endpoint])
+
           if (!open) return null
 
           if (mode === 'local') {
@@ -1169,12 +1176,8 @@ window.__ModuleLoader__.load({
           if (mode === 'browse') {
             return props.renderFactorySlot('directory.browser.dialog', {
               open: true, busy: busy || working,
-              listDirectory: (path, signal) => {
-                const activeEndpoint = selectedEndpoint ? selectedEndpoint.handle : endpoint
-                if (!activeEndpoint) return Promise.reject(new Error(t('directoryFlow.chooseEndpoint')))
-                const payload = path ? { endpoint: activeEndpoint, path } : { endpoint: activeEndpoint }
-                return postJson(BROWSE_PATH, payload, signal).then((body) => body.listing)
-              },
+              title: endpointReady ? undefined : t('directoryFlow.endpoint') + ' · ' + t('header.unavailable'),
+              listDirectory,
               onOpen: (pickedPath) => { setCwd(pickedPath); setError(''); setMode('remote') },
               onClose: () => { setError(''); setMode('remote') },
             })
@@ -1206,7 +1209,7 @@ window.__ModuleLoader__.load({
             if (item.connected !== true) label += ' · ' + phaseLabel(item.phase)
             return h('option', { key: item.handle, value: item.handle, disabled: item.connected !== true }, label)
           })
-          if (!endpointOptions.length && selectedEndpoint) endpointOptions.push(h('option', { key: selectedEndpoint.handle, value: selectedEndpoint.handle }, selectedEndpoint.label || selectedEndpoint.handle))
+          if (!selectedEndpoint) endpointOptions.unshift(h('option', { key: '', value: '', disabled: true }, t('directoryFlow.chooseEndpoint')))
 
           const changeEndpoint = (event) => {
             const next = event.target.value
@@ -1219,7 +1222,7 @@ window.__ModuleLoader__.load({
 
           const createRemoteWorkspace = async () => {
             if (workingRef.current || busy) return
-            if (!selectedEndpoint) { setError(t('directoryFlow.chooseEndpoint')); return }
+            if (!endpointReady) { setError(t('directoryFlow.chooseEndpoint')); return }
             const path = cwd.trim()
             if (!path || path.charAt(0) !== '/') { setError(t('directoryFlow.pathRequired')); return }
             const requestGeneration = generationRef.current
@@ -1241,7 +1244,7 @@ window.__ModuleLoader__.load({
           return h('div', { style: ui.dialogBackdrop, role: 'dialog', 'aria-modal': 'true', 'aria-label': t('directoryFlow.remoteTitle') },
             h('div', { style: ui.dialogCard },
               h('div', null, h('h2', { style: ui.h2 }, t('directoryFlow.remoteTitle')), h('p', { style: ui.p }, t('directoryFlow.remoteNote'))),
-              connected.length === 0 ? h('div', { style: ui.banner, role: 'status' }, t('directoryFlow.noConnected')) : null,
+              !endpointReady ? h('div', { style: ui.banner, role: 'status' }, t(connected.length ? 'directoryFlow.chooseEndpoint' : 'directoryFlow.noConnected')) : null,
               h('label', { style: ui.field },
                 h('span', { style: ui.label }, t('directoryFlow.endpoint')),
                 h('select', {
@@ -1263,14 +1266,14 @@ window.__ModuleLoader__.load({
               error ? h('div', { style: ui.errorLine, role: 'alert' }, error) : null,
               h('div', { style: ui.dialogActions },
                 h('button', {
-                  type: 'button', style: ui.button, disabled: busy || working || !selectedEndpoint,
-                  onClick: () => { setError(''); setMode('browse') },
+                  type: 'button', style: ui.button, disabled: busy || working || !endpointReady,
+                  onClick: () => { setEndpoint(selectedEndpoint.handle); setError(''); setMode('browse') },
                 }, t('directoryFlow.browse')),
                 h('button', {
                   type: 'button', style: ui.button, disabled: busy || working,
                   onClick: () => { setError(''); setMode('choice') },
                 }, t('directoryFlow.back')),
-                h('button', { type: 'button', style: { ...ui.button, ...ui.primary }, disabled: busy || working || !selectedEndpoint || !cwd.trim(), onClick: () => { void createRemoteWorkspace() } }, working ? t('directoryFlow.creating') : t('directoryFlow.create')),
+                h('button', { type: 'button', style: { ...ui.button, ...ui.primary }, disabled: busy || working || !endpointReady || !cwd.trim(), onClick: () => { void createRemoteWorkspace() } }, working ? t('directoryFlow.creating') : t('directoryFlow.create')),
                 h('button', { type: 'button', style: ui.button, disabled: busy || working, onClick: props.onCancel }, t('directoryFlow.cancel'))
               )
             )

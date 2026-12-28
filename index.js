@@ -282,7 +282,7 @@ const OFFICIAL_DAEMON_WIRE_VERSION = 15
 export const name = 'ssh_pure'
 export const inject = ['execHosts', 'execHostPolicy', 'agents', 'sessions', 'tools', 'systemPrompt', 'workingDirectory', 'storageDomain', 'workspaceRegistry']
 
-const VERSION = '2.11.0'
+const VERSION = '2.11.1'
 const PREFIX = 'ssh-pure:'
 const LEGACY_HANDLE = 'ssh-pure'
 const STATUS_PATH = '/ssh-pure/status'
